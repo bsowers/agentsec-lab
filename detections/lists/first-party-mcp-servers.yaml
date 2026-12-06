@@ -1,0 +1,6 @@
+name: first_party_mcp_servers
+description: |
+  MCP servers your organization runs and controls. Anything else is third
+  party: its code, tool descriptions and logs are outside your control.
+values:
+  - helpdesk

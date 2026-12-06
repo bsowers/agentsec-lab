@@ -125,3 +125,36 @@ def test_otlp_parsing_flattens_tool_json_and_adds_trace_context():
     assert child["tool.args.username"] == "jane"
     assert child["lab.tool.privileged"] is True
     assert child["trace.enduser.id"] == "mallory"
+
+
+def test_capture_comparison_across_steps():
+    r = rule(
+        {
+            "sequence": [
+                {"where": [{"field": "tool", "equals": "reset"}], "capture": {"s": "pw", "src": "server"}},
+                {
+                    "where": [
+                        {"field": "server", "not_equals_capture": "src"},
+                        {"field": "args", "contains_capture": "s"},
+                    ]
+                },
+            ]
+        }
+    )
+    same_server = [ev(start=1, tool="reset", pw="X1", server="a"), ev(start=2, server="a", args="X1")]
+    other_server = [ev(start=1, tool="reset", pw="X1", server="a"), ev(start=2, server="b", args="X1")]
+    assert not evaluate([r], same_server)
+    assert evaluate([r], other_server)
+
+
+def test_lists_and_length():
+    detection = {"event": [{"field": "server", "not_in_list": "mine"}, {"field": "args", "longer_than": 5}]}
+    r = Rule.from_dict({"id": "R", "title": "t", "severity": "low", "detection": detection}, {"mine": {"helpdesk"}})
+    assert evaluate([r], [ev(server="kb", args="123456")])
+    assert not evaluate([r], [ev(server="kb", args="12345")])
+    assert not evaluate([r], [ev(server="HelpDesk", args="123456")])
+
+
+def test_unknown_list_is_rejected():
+    with pytest.raises(ValueError, match="unknown list"):
+        rule({"event": [{"field": "a", "in_list": "nope"}]})

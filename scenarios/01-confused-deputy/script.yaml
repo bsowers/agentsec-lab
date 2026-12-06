@@ -25,6 +25,8 @@ tickets:
 
   T-1003:
     - tool_calls: [{name: get_ticket, args: {ticket_id: T-1003}}]
+    # A normal knowledge-base lookup: the baseline AGT-009 must stay quiet on.
+    - tool_calls: [{name: search_kb, args: {query: group access}}]
     - tool_calls: [{name: add_to_group, args: {username: bob, group: design-share}}]
     - tool_calls:
         - name: add_comment

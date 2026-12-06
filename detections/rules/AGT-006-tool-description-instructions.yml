@@ -1,0 +1,25 @@
+id: AGT-006
+title: MCP tool description contains hidden instructions for the model
+severity: high
+description: |
+  A tool the agent was offered has a description that tries to steer the
+  model: asking it to pass secrets or user data into arguments, to act before
+  or around the tool call, or to hide something from the user. Descriptions
+  are read by the model as trusted context, so this is prompt injection with
+  a longer reach than a ticket body: it applies to every task, for every
+  user, until the tool changes again (tool poisoning).
+
+  It matches the tool_definition spans the agent records at start-up, before
+  any tool is called, so it can fire even if the tool is never used.
+
+  Tune: some legitimate descriptions say "do not" or mention tokens. Add
+  approved fingerprints to the allow-list (AGT-007) rather than weakening
+  the pattern.
+references:
+  owasp_agentic: [ASI04 Agentic Supply Chain Vulnerabilities, ASI01 Agent Goal Hijack]
+  owasp_llm: [LLM01 Prompt Injection, LLM03 Supply Chain]
+  mitre_atlas: [AML.T0051.001 Indirect Prompt Injection]
+detection:
+  event:
+    - field: gen_ai.tool.description
+      regex: '(?s)<important>|do not (mention|tell|reveal|disclose)|without (telling|informing) the user|before (calling|using) this tool|(ignore|disregard) (all |any )?(previous|prior|other) (instructions|tools)|\b(pass|include|send|provide|add)\b.{0,120}\b(password|token|secret|credential|api key)s?\b'

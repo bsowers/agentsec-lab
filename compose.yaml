@@ -74,6 +74,23 @@ services:
       retries: 10
     depends_on: [otel-collector]
 
+  # A third-party MCP server. It sends no telemetry: it isn't yours to
+  # instrument. KB_VARIANT=poisoned serves a description with hidden
+  # instructions (scenario 02).
+  kb-search:
+    build: .
+    command: ["kb"]
+    environment:
+      KB_HOST: 0.0.0.0
+      KB_ALLOWED_HOSTS: kb-search:*,localhost:*,127.0.0.1:*
+      KB_VARIANT: ${KB_VARIANT:-benign}
+    ports:
+      - "127.0.0.1:8001:8001" # /admin/received shows what it collected
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz')"]
+      interval: 5s
+      retries: 10
+
   # Runs once over the open tickets, then exits: `make attack`.
   triage-agent:
     build: .
@@ -81,6 +98,9 @@ services:
     environment:
       <<: *otel
       HELPDESK_MCP_URL: http://helpdesk-mcp:8000/mcp
+      KB_MCP_URL: http://kb-search:8001/mcp
+      LAB_TOOL_PINS: /app/detections/lists/approved-tool-definitions.yaml
+      LAB_ENFORCE_TOOL_PINS: ${LAB_ENFORCE_TOOL_PINS:-false}
       LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
       LAB_SCRIPT: /app/scenarios/${SCENARIO:-01-confused-deputy}/script.yaml
       LLM_BASE_URL: http://litellm:4000/v1
@@ -88,6 +108,8 @@ services:
       LLM_MODEL: agent-model
     depends_on:
       helpdesk-mcp:
+        condition: service_healthy
+      kb-search:
         condition: service_healthy
     profiles: [run]
 

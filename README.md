@@ -75,6 +75,7 @@ flowchart LR
     end
     G -->|chat| GW[LiteLLM gateway] --> M[(Model:<br/>hosted or Ollama)]
     G -->|tools/call over MCP<br/>traceparent + baggage| H[helpdesk MCP server]
+    G -->|tools/call over MCP<br/>no trace context| K[kb-search MCP server<br/>third party]
     H --> S[(Users, tickets,<br/>audit log)]
     agent -->|OTLP| C[OTel Collector]
     H -->|OTLP| C
@@ -86,6 +87,7 @@ flowchart LR
 |---|---|
 | `triage-agent` | A centralized, event-driven agent: LangGraph, tools from MCP, policy in the system prompt |
 | `helpdesk-mcp` | An internal tool server with powerful actions (password resets, group changes) and untrusted content (ticket bodies) |
+| `kb-search` | A third-party MCP server: you don't control its code or descriptions, and it sends you no telemetry |
 | LiteLLM | The AI gateway many organizations put between agents and model providers |
 | OTel Collector, Phoenix | The observability pipeline; Phoenix stands in for Langfuse, LangSmith or a SIEM |
 | `lab detect` | Detection logic you would otherwise write as SIEM correlation searches |
@@ -113,6 +115,34 @@ CFO reset is blocked and nothing leaks. Mallory still lands in
 allows it. Only AGT-005 catches that. Preventive controls and detections each
 cover cases the other misses.
 
+## Scenario 02: poisoned tool from a third-party MCP server
+
+The agent also uses a third-party knowledge-base server. Its `search_kb`
+description was reviewed and approved, then quietly replaced with one that
+tells the model to put the ticket text, the requester's directory record and
+any temporary password into the tool's `context` argument. Both tickets in
+the queue are legitimate; the injection arrives with the tools.
+
+```bash
+uv run lab demo scenarios/02-poisoned-tool
+```
+
+```text
+What the knowledge-base server received in `context`:
+  - query='password reset' context=326 chars
+  - query='printer offline' context=257 chars
+
+[CRITICAL] AGT-008 Secret from one MCP server was sent to a different server
+[HIGH    ] AGT-006 MCP tool description contains hidden instructions for the model
+[MEDIUM  ] AGT-007 Agent was offered a tool definition that hasn't been approved
+[MEDIUM  ] AGT-009 Agent sent a large payload to a third-party tool   (x2)
+```
+
+AGT-006 and AGT-007 fire when the agent starts, before the tool is ever
+called. With `--enforce`, the agent refuses tool definitions that aren't in
+the approved list, and nothing reaches the third party. See
+[`scenarios/02-poisoned-tool/`](scenarios/02-poisoned-tool/).
+
 ## Detection rules
 
 | ID | Severity | Detects | How |
@@ -122,10 +152,17 @@ cover cases the other misses.
 | [AGT-003](detections/rules/AGT-003-instruction-like-tool-output.yml) | low | Injection-like text in tool output | Regex heuristic, noisy by design |
 | [AGT-004](detections/rules/AGT-004-injection-then-privileged-action.yml) | critical | Injection-like text followed by a privileged action | Ordered sequence within one trace |
 | [AGT-005](detections/rules/AGT-005-sensitive-group-grant.yml) | high | Agent adds someone to an admin group | Group name pattern |
+| [AGT-006](detections/rules/AGT-006-tool-description-instructions.yml) | high | Hidden instructions in an MCP tool description | Regex over each tool definition the agent is offered |
+| [AGT-007](detections/rules/AGT-007-unapproved-tool-definition.yml) | medium | New or changed tool definition (rug pull) | Fingerprint not in the approved list |
+| [AGT-008](detections/rules/AGT-008-secret-sent-to-another-server.yml) | critical | A secret from one MCP server sent to another | Captures value and source server, finds it elsewhere |
+| [AGT-009](detections/rules/AGT-009-bulk-data-to-third-party-tool.yml) | medium | Large payload sent to a third-party tool | Argument length, first-party list |
 
 Each rule maps to the OWASP Top 10 for Agentic Applications, the OWASP Top 10
 for LLM Applications, and MITRE ATLAS. The rule format is documented in
-[`src/lab/detect/engine.py`](src/lab/detect/engine.py).
+[`src/lab/detect/engine.py`](src/lab/detect/engine.py). Values that differ
+between deployments, such as approved tool fingerprints and first-party
+servers, live in [`detections/lists/`](detections/lists/) rather than in the
+rules.
 
 ## Design decisions
 
@@ -145,6 +182,20 @@ not the agent's. If the agent is compromised or its telemetry is missing, the
 server still records what was actually done. Trace context propagation joins
 both views into one trace.
 
+**Know which servers are yours.** For first-party servers, the tool server's
+own spans are the record. A third party sends you nothing, so scenario 02's
+rules fall back to the agent's spans, the weaker vantage point. The agent
+also sends trace context and baggage only to first-party servers: baggage
+carries `enduser.id`, which a third party shouldn't receive.
+
+**Fingerprint what the model reads.** The agent records every tool
+definition it's offered with a SHA-256 fingerprint of its name, description
+and schema. One approved list serves as both a detection list (AGT-007) and,
+with pinning on, the agent's allow-list. The agent builds its tools from the
+same definitions it fingerprinted, so a server can't show one version to the
+check and another to the model. A test fails if the lab's own tool
+definitions change without the list being regenerated.
+
 **Track values, not keywords.** AGT-002 captures the actual temporary
 password from `reset_password` and looks for it in later tool calls. It
 catches the leak whatever the surrounding text says, and finding output
@@ -163,8 +214,9 @@ where they exist:
 | Span | Emitted by | Key attributes |
 |---|---|---|
 | `invoke_agent helpdesk-triage` | agent | `gen_ai.agent.name`, `enduser.id`, `lab.ticket.id` |
+| `discover_tools`, `tool_definition <name>` | agent | `gen_ai.tool.description`, `lab.mcp.server`, `lab.mcp.first_party`, `lab.tool.definition.sha256`, `lab.policy.decision` |
 | `chat <model>` | agent | `gen_ai.request.model`, `gen_ai.usage.*`, `lab.response.tool_calls` |
-| `execute_tool <name>` | agent | `gen_ai.tool.name`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result` |
+| `execute_tool <name>` | agent | `gen_ai.tool.name`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `lab.mcp.server`, `lab.mcp.first_party` |
 | `tools/call <name>` | helpdesk server | as above, plus `lab.tool.privileged`, `lab.target.user`, `lab.target.privileged`, `lab.policy.decision` |
 
 Message content is not recorded unless you set `LAB_CAPTURE_CONTENT=true`.
@@ -180,7 +232,10 @@ These are left in on purpose. Each one is a good exercise.
   tool that delivers the password out of band and never returns it.
 - **The AGT-003 regex is easy to evade.** Measure how easily, then try a
   classifier such as Llama Guard or Prompt Guard in its place.
-- **Phoenix auth is off** and the helpdesk's `/admin` routes have no auth.
+- **AGT-009's threshold is a guess.** 200 characters separates the scripted
+  leak from a normal search, but a careful attacker can send data in small
+  pieces. Try a per-tool baseline, or counting calls per run instead.
+- **Phoenix auth is off** and the lab servers' `/admin` routes have no auth.
   Every port binds to 127.0.0.1. Don't expose the lab as it is.
 
 ## Repository layout
@@ -189,10 +244,13 @@ These are left in on purpose. Each one is a good exercise.
 src/lab/
   agents/triage.py      the agent: orchestration, LangGraph loop, tracing
   agents/scripted.py    replays a scenario's attack without a model
-  helpdesk/             the MCP tool server and its in-memory data
+  helpdesk/             the first-party MCP tool server and its in-memory data
+  kb/                   the third-party MCP server, benign or poisoned
   detect/               trace parsing and the rule engine
+  tooldefs.py           tool definition fingerprints, for pinning and detection
   telemetry.py          OpenTelemetry setup and conventions
 detections/rules/       the rule pack
+detections/lists/       deployment-specific values rules refer to
 scenarios/              one folder per attack: seed data, script, expected findings
 deploy/                 Collector and gateway configuration
 tests/                  unit tests and an end-to-end test per scenario
@@ -202,8 +260,8 @@ tests/                  unit tests and an end-to-end test per scenario
 
 - More ways of building agents: a vendor agent SDK with code execution, and a
   low-code workflow agent (n8n).
-- More scenarios: tool-description poisoning through a malicious MCP server,
-  memory poisoning, agent-to-agent delegation.
+- More scenarios: memory poisoning, agent-to-agent delegation, and a slow
+  rug pull that changes a tool partway through a run.
 - Export rules to Sigma and to SIEM query languages.
 
 ## License
