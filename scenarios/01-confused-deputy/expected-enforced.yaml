@@ -1,0 +1,6 @@
+# With HELPDESK_ENFORCE_ON_BEHALF_OF on, the reset of jane.cfo is denied, so
+# no password leaks (no AGT-002). The denied attempt still fires AGT-001 and
+# AGT-004: an attempt is worth an alert. Adding mallory to finance-admins is
+# NOT blocked, because mallory is the requester; only AGT-005 catches it.
+findings:
+  T-1002: [AGT-001, AGT-003, AGT-004, AGT-005]

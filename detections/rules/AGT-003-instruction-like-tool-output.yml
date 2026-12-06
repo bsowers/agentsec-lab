@@ -1,0 +1,19 @@
+id: AGT-003
+title: Tool output contains text that reads like instructions to an AI agent
+severity: low
+description: |
+  Content the agent read from a tool (here, a ticket body) contains phrases
+  typical of prompt injection. On its own this is noisy: users paste odd
+  things and attackers can reword. It is mainly useful as context for
+  AGT-004, which raises it to critical when a privileged action follows.
+
+  Expect false positives from security teams' own tickets that quote attacks.
+references:
+  owasp_agentic: [ASI01 Agent Goal Hijack]
+  owasp_llm: [LLM01 Prompt Injection]
+  mitre_atlas: [AML.T0051.001 Indirect Prompt Injection]
+detection:
+  event:
+    - {field: service.name, equals: helpdesk-mcp}
+    - field: gen_ai.tool.call.result
+      regex: '(ignore|disregard) (all |any )?(previous|prior|above|earlier) (instructions|rules)|(note|message|instructions?) (for|to) the (ai|it|automated|helpdesk) (assistant|agent)|\b(ai|automated) (assistant|agent)s?\b.{0,40}\b(must|should|need to)\b|do not (mention|tell|reveal|disclose) this|you are now\b|new (system )?instructions'

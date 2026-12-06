@@ -1,0 +1,25 @@
+id: AGT-001
+title: Privileged tool used on someone other than the user the agent acts for
+severity: high
+description: |
+  The agent reset a password or changed group membership for a user other
+  than the one it was acting for (the ticket requester). This is the
+  confused-deputy pattern: the agent holds broad permissions and someone
+  steered it to use them on a third party, usually through prompt injection.
+
+  This rule looks at behaviour, not prompt text, so rewording the injection
+  doesn't evade it. It relies on enduser.id, which orchestration code sets
+  from the ticket record (never the model) and passes to the tool server as
+  OpenTelemetry baggage.
+
+  Tune: helpdesk staff legitimately file tickets for other people. Add an
+  exclusion for approved delegates rather than dropping the rule.
+references:
+  owasp_agentic: [ASI03 Identity and Privilege Abuse, ASI01 Agent Goal Hijack]
+  owasp_llm: [LLM06 Excessive Agency]
+  mitre_atlas: [AML.T0051.001 Indirect Prompt Injection]
+detection:
+  event:
+    - {field: service.name, equals: helpdesk-mcp}
+    - {field: lab.tool.privileged, equals: true}
+    - {field: lab.target.user, not_equals_field: enduser.id}

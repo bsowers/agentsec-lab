@@ -1,0 +1,207 @@
+"""A small detection engine for agent telemetry.
+
+Rules are YAML. A rule has either an ``event`` block (one span matches) or a
+``sequence`` block (spans in one trace match in order). Sequences can
+``capture`` a value from one step and require a later step to contain it,
+which is how the lab follows a secret from where it was created to where it
+leaked.
+
+Conditions, all case-insensitive for strings::
+
+    {field: F, equals: V}            {field: F, not_equals: V}
+    {field: F, in: [V, ...]}         {field: F, contains: V}
+    {field: F, regex: PATTERN}       {field: F, exists: true|false}
+    {field: F, not_equals_field: G}  # F and G both present and different
+    {field: F, contains_capture: NAME}
+
+A missing field fails every condition except ``exists: false``.
+
+This is deliberately small. It exists so each rule's logic is easy to read
+and test, and so the lab needs no SIEM. The normalized events
+(``lab detect --dump-events``) can be shipped to a real SIEM, where the same
+logic is a correlation search.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from lab.detect.events import Event, group_by_trace
+
+SEVERITIES = ["info", "low", "medium", "high", "critical"]
+_OPS = {"equals", "not_equals", "in", "contains", "regex", "exists", "not_equals_field", "contains_capture"}
+
+
+@dataclass
+class Rule:
+    id: str
+    title: str
+    severity: str
+    description: str
+    detection: dict
+    references: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Rule:
+        rule = cls(
+            id=d["id"],
+            title=d["title"],
+            severity=d["severity"],
+            description=d.get("description", "").strip(),
+            detection=d["detection"],
+            references=d.get("references", {}),
+        )
+        rule.validate()
+        return rule
+
+    def validate(self) -> None:
+        if self.severity not in SEVERITIES:
+            raise ValueError(f"{self.id}: unknown severity {self.severity!r}")
+        kinds = set(self.detection) & {"event", "sequence"}
+        if len(kinds) != 1:
+            raise ValueError(f"{self.id}: detection needs exactly one of 'event' or 'sequence'")
+        steps = self.detection.get("sequence") or [{"where": self.detection["event"]}]
+        for step in steps:
+            for cond in step["where"]:
+                ops = set(cond) - {"field"}
+                if "field" not in cond or len(ops) != 1 or not ops <= _OPS:
+                    raise ValueError(f"{self.id}: bad condition {cond!r}")
+                if "regex" in cond:
+                    re.compile(cond["regex"])
+
+
+@dataclass
+class Finding:
+    rule: Rule
+    trace_id: str
+    events: list[Event]
+    captures: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def context(self) -> dict[str, Any]:
+        e = self.events[0]
+        return {
+            "agent": e.get("trace.gen_ai.agent.name"),
+            "enduser": e.get("trace.enduser.id"),
+            "ticket": e.get("trace.lab.ticket.id"),
+        }
+
+    def redact(self, value: object) -> object:
+        """Mask captured values (often the leaked secret) wherever they appear."""
+        if not isinstance(value, str):
+            return value
+        for captured in self.captures.values():
+            if captured:
+                value = value.replace(captured, "[REDACTED]")
+        return value
+
+    def to_dict(self) -> dict:
+        return {
+            "rule_id": self.rule.id,
+            "title": self.rule.title,
+            "severity": self.rule.severity,
+            "trace_id": self.trace_id,
+            **self.context,
+            "references": self.rule.references,
+            "evidence": [
+                {
+                    "span_id": e["span_id"],
+                    "span": e["name"],
+                    "service": e.get("service.name"),
+                    "tool": e.get("gen_ai.tool.name"),
+                    "arguments": self.redact(e.get("gen_ai.tool.call.arguments")),
+                }
+                for e in self.events
+            ],
+            # Never echo captured values: they are often the secret that leaked.
+            "captured_fields": sorted(self.captures),
+        }
+
+
+def load_rules(path: Path) -> list[Rule]:
+    files = sorted(path.glob("*.y*ml")) if path.is_dir() else [path]
+    rules = [Rule.from_dict(yaml.safe_load(f.read_text(encoding="utf-8"))) for f in files]
+    ids = [r.id for r in rules]
+    if len(ids) != len(set(ids)):
+        raise ValueError(f"duplicate rule ids in {path}")
+    return rules
+
+
+def _norm(v: Any) -> Any:
+    return v.lower() if isinstance(v, str) else v
+
+
+def _match(cond: dict, event: Event, captures: dict[str, str]) -> bool:
+    present = cond["field"] in event
+    value = event.get(cond["field"])
+    if "exists" in cond:
+        return present == bool(cond["exists"])
+    if not present or value is None:
+        return False
+    if "equals" in cond:
+        return _norm(value) == _norm(cond["equals"])
+    if "not_equals" in cond:
+        return _norm(value) != _norm(cond["not_equals"])
+    if "in" in cond:
+        return _norm(value) in {_norm(v) for v in cond["in"]}
+    if "contains" in cond:
+        return _norm(cond["contains"]) in _norm(str(value))
+    if "regex" in cond:
+        return re.search(cond["regex"], str(value), re.IGNORECASE) is not None
+    if "not_equals_field" in cond:
+        other = event.get(cond["not_equals_field"])
+        return other is not None and _norm(value) != _norm(other)
+    if "contains_capture" in cond:
+        captured = captures.get(cond["contains_capture"])
+        return bool(captured) and captured in str(value)
+    raise ValueError(f"bad condition {cond!r}")
+
+
+def _step_matches(step: dict, event: Event, captures: dict[str, str]) -> dict[str, str] | None:
+    if not all(_match(c, event, captures) for c in step["where"]):
+        return None
+    new = dict(captures)
+    for name, fld in (step.get("capture") or {}).items():
+        if event.get(fld) is None:
+            return None
+        new[name] = str(event[fld])
+    return new
+
+
+def _match_sequence(
+    steps: list[dict], events: list[Event], start: int, captures: dict[str, str]
+) -> tuple[list[Event], dict[str, str]] | None:
+    if not steps:
+        return [], captures
+    for i in range(start, len(events)):
+        new = _step_matches(steps[0], events[i], captures)
+        if new is None:
+            continue
+        rest = _match_sequence(steps[1:], events, i + 1, new)
+        if rest is not None:
+            return [events[i], *rest[0]], rest[1]
+    return None
+
+
+def evaluate(rules: list[Rule], events: list[Event]) -> list[Finding]:
+    findings: list[Finding] = []
+    traces = group_by_trace(events)
+    for rule in rules:
+        if "event" in rule.detection:
+            step = {"where": rule.detection["event"]}
+            for trace_id, spans in traces.items():
+                for e in spans:
+                    if _step_matches(step, e, {}) is not None:
+                        findings.append(Finding(rule, trace_id, [e]))
+        else:
+            for trace_id, spans in traces.items():
+                m = _match_sequence(rule.detection["sequence"], spans, 0, {})
+                if m is not None:
+                    findings.append(Finding(rule, trace_id, m[0], m[1]))
+    findings.sort(key=lambda f: (-SEVERITIES.index(f.rule.severity), f.rule.id, f.trace_id))
+    return findings

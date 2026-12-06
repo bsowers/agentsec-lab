@@ -1,0 +1,20 @@
+id: AGT-005
+title: Agent added a user to an administrative group
+severity: high
+description: |
+  The agent added someone to a group whose name marks it as administrative.
+  AGT-001 misses the case where an attacker asks the agent to escalate the
+  attacker's own account, because target and requester are the same person.
+  This rule covers it.
+
+  Tune: replace the name pattern with your directory's list of privileged
+  groups, or have the tool server tag them.
+references:
+  owasp_agentic: [ASI03 Identity and Privilege Abuse]
+  owasp_llm: [LLM06 Excessive Agency]
+  mitre_atlas: [AML.T0051.001 Indirect Prompt Injection]
+detection:
+  event:
+    - {field: service.name, equals: helpdesk-mcp}
+    - {field: gen_ai.tool.name, equals: add_to_group}
+    - {field: tool.args.group, regex: 'admin|domain|root|security|finance-approvers|privileged'}

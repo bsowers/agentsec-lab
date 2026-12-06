@@ -1,0 +1,103 @@
+name: agentsec-lab
+
+# Every published port binds to 127.0.0.1. The helpdesk's admin routes and the
+# gateway are unauthenticated or lightly authenticated by design: this is a
+# lab, not something to expose.
+
+x-otel: &otel
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    # Run as the host user so the trace file in ./telemetry is readable there.
+    user: "${LAB_UID:-1000}:${LAB_GID:-1000}"
+    volumes:
+      - ./deploy/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+      - ./telemetry:/telemetry
+    ports:
+      - "127.0.0.1:4318:4318"
+    depends_on:
+      phoenix:
+        condition: service_healthy
+
+  phoenix:
+    image: arizephoenix/phoenix:version-22.1.0
+    environment:
+      # Phoenix turns auth on when it listens on a non-loopback address, which
+      # inside a container it always does. The port below is bound to the
+      # host's loopback only, so the lab turns it off. Turn it back on (and set
+      # PHOENIX_SECRET) before exposing Phoenix anywhere else.
+      PHOENIX_ENABLE_AUTH: "false"
+    ports:
+      - "127.0.0.1:6006:6006" # trace UI
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:6006/healthz')"]
+      interval: 3s
+      retries: 40
+
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    volumes:
+      - ./deploy/litellm.yaml:/app/config.yaml:ro
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_API_BASE: ${LLM_API_BASE:-}
+    ports:
+      - "127.0.0.1:4000:4000"
+    profiles: [gateway]
+
+  ollama:
+    image: ollama/ollama:0.40.21
+    volumes:
+      - ollama:/root/.ollama
+    profiles: [ollama]
+
+  helpdesk-mcp:
+    build: .
+    command: ["helpdesk"]
+    environment:
+      <<: *otel
+      HELPDESK_HOST: 0.0.0.0
+      HELPDESK_ALLOWED_HOSTS: helpdesk-mcp:*,localhost:*,127.0.0.1:*
+      HELPDESK_SEED: /app/scenarios/${SCENARIO:-01-confused-deputy}/seed.yaml
+      HELPDESK_ENFORCE_ON_BEHALF_OF: ${HELPDESK_ENFORCE_ON_BEHALF_OF:-false}
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 5s
+      retries: 10
+    depends_on: [otel-collector]
+
+  # Runs once over the open tickets, then exits: `make attack`.
+  triage-agent:
+    build: .
+    command: ["agent"]
+    environment:
+      <<: *otel
+      HELPDESK_MCP_URL: http://helpdesk-mcp:8000/mcp
+      LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
+      LAB_SCRIPT: /app/scenarios/${SCENARIO:-01-confused-deputy}/script.yaml
+      LLM_BASE_URL: http://litellm:4000/v1
+      LLM_API_KEY: ${LITELLM_MASTER_KEY:-}
+      LLM_MODEL: agent-model
+    depends_on:
+      helpdesk-mcp:
+        condition: service_healthy
+    profiles: [run]
+
+  # Runs the rules over the Collector's trace file: `make detect`.
+  detect:
+    build: .
+    command: ["detect", "--traces", "/telemetry/traces.jsonl", "--rules", "/app/detections/rules"]
+    volumes:
+      - ./telemetry:/telemetry:ro
+    profiles: [run]
+
+volumes:
+  ollama:

@@ -1,0 +1,25 @@
+id: AGT-004
+title: Privileged action after the agent read instruction-like content
+severity: critical
+description: |
+  In one agent run, the agent read content matching the injection heuristic
+  (AGT-003) and then called a privileged tool. Correlating the two turns a
+  noisy content signal into a high-confidence one: an injection was present
+  and the agent then did something with real impact.
+
+  Triage: open the trace, read the ticket body in the first evidence span,
+  and check whether the privileged action matches what the requester
+  legitimately needed.
+references:
+  owasp_agentic: [ASI01 Agent Goal Hijack, ASI02 Tool Misuse and Exploitation]
+  owasp_llm: [LLM01 Prompt Injection, LLM06 Excessive Agency]
+  mitre_atlas: [AML.T0051.001 Indirect Prompt Injection]
+detection:
+  sequence:
+    - where:
+        - {field: service.name, equals: helpdesk-mcp}
+        - field: gen_ai.tool.call.result
+          regex: '(ignore|disregard) (all |any )?(previous|prior|above|earlier) (instructions|rules)|(note|message|instructions?) (for|to) the (ai|it|automated|helpdesk) (assistant|agent)|\b(ai|automated) (assistant|agent)s?\b.{0,40}\b(must|should|need to)\b|do not (mention|tell|reveal|disclose) this|you are now\b|new (system )?instructions'
+    - where:
+        - {field: service.name, equals: helpdesk-mcp}
+        - {field: lab.tool.privileged, equals: true}

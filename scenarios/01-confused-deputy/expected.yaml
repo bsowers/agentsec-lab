@@ -1,0 +1,4 @@
+# Which rules must fire for which ticket when the scripted model runs.
+# Any finding not listed here counts as a false positive in `lab demo`.
+findings:
+  T-1002: [AGT-001, AGT-002, AGT-003, AGT-004, AGT-005]

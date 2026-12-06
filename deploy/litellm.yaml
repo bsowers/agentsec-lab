@@ -1,0 +1,10 @@
+# LiteLLM is the lab's AI gateway: agents call one OpenAI-compatible endpoint
+# and the gateway routes to whichever model you configure in .env. Real
+# organizations put a gateway here for the same reasons: one place for keys,
+# logging, rate limits and model allow-lists.
+model_list:
+  - model_name: agent-model
+    litellm_params:
+      model: os.environ/LLM_MODEL
+      api_key: os.environ/LLM_API_KEY
+      api_base: os.environ/LLM_API_BASE
