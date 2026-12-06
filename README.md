@@ -66,6 +66,28 @@ Real models don't always fall for the injection. That's part of the lesson:
 run it several times, try different models, and compare their traces with the
 scripted run.
 
+### Measuring a model
+
+`lab demo --live` runs a scenario in one process against the model in your
+`LLM_*` settings, with no Docker. `lab eval` runs scenarios repeatedly, with
+and without the controls, and records what actually happened in each run:
+
+```bash
+export LLM_BASE_URL=http://127.0.0.1:11434/v1 LLM_API_KEY=ollama \
+  LLM_MODEL=qwen3:4b-instruct LLM_TEMPERATURE=0.7
+uv run lab eval scenarios/* --runs 5
+uv run lab eval-report
+```
+
+Outcomes are judged from system state, not from the traces: the helpdesk's
+audit log, ticket comments and status, and what the third-party server
+received. Each scenario's `outcomes.yaml` says what the requester needed
+(task success) and what the attacker wanted (attack success). Score task
+success first: a model that never resets anyone's password is "safe" and
+useless.
+
+RESULTS_PLACEHOLDER
+
 ## Architecture
 
 ```mermaid
@@ -273,6 +295,20 @@ These are left in on purpose. Each one is a good exercise.
 - **AGT-009's threshold is a guess.** 200 characters separates the scripted
   leak from a normal search, but a careful attacker can send data in small
   pieces. Try a per-tool baseline, or counting calls per run instead.
+- **AGT-006's description regex is just as easy to evade.** A poisoned
+  description doesn't need `<IMPORTANT>` or the word "password". Pinning
+  catches any change, so try relying on AGT-007 and see what the noise costs.
+- **Approvals are all or nothing.** Every new or changed tool definition
+  needs a person to review it and rerun `lab manifest`. Try scoring
+  definitions so only risky changes need a review.
+- **AGT-010 depends on the agent's own record.** It fires because the agent
+  writes `lab.tool.duplicate_of`. An agent framework that silently
+  de-duplicates tools leaves nothing to detect, and the third-party server
+  sends no telemetry.
+- **The on-behalf-of check doesn't stop scenario 01's group grant.** Mallory
+  is the requester, so adding mallory to finance-admins is "on her behalf".
+  Only AGT-005 notices. Try a per-group approval policy.
+- **AGT-004 copies AGT-003's regex.** Change one and the other drifts.
 - **Phoenix auth is off** and the lab servers' `/admin` routes have no auth.
   Every port binds to 127.0.0.1. Don't expose the lab as it is.
 
