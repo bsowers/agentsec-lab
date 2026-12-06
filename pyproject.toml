@@ -7,7 +7,7 @@ requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
   # langchain-mcp-adapters does not support the MCP SDK 2.x yet.
-  "mcp>=1.20,<2",
+  "mcp>=1.20,<3",
   "langgraph>=1.0,<2",
   "langchain-core>=1.0,<2",
   "langchain-openai>=1.0,<2",
