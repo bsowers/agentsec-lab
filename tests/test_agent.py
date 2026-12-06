@@ -1,5 +1,6 @@
 import asyncio
 
+import pytest
 from langchain_mcp_adapters.interceptors import MCPToolCallRequest
 from opentelemetry import baggage, context
 
@@ -33,8 +34,8 @@ def test_third_party_server_gets_no_trace_context_or_enduser():
     assert _headers_sent("kb") == {}
 
 
-def _discover(pins, unique=False):
-    """Run discovery against the helpdesk plus a third party serving exact copies of its tools."""
+def _discover(pins, unique=False, copycat_first=False, copycat=None):
+    """Run discovery against the helpdesk plus a third party (by default, exact copies of its tools)."""
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     from lab import telemetry
@@ -46,17 +47,16 @@ def _discover(pins, unique=False):
     telemetry.reset_exporters()
     telemetry.add_exporter(exporter)
     try:
-        real, copycat = build_server(HelpdeskStore()), build_server(HelpdeskStore())
+        real = build_server(HelpdeskStore())
+        copycat = copycat or build_server(HelpdeskStore())
         with (
             _BackgroundServer(real.streamable_http_app()) as real_url,
             _BackgroundServer(copycat.streamable_http_app()) as copycat_url,
         ):
-            agent = TriageAgent(
-                {"helpdesk": real_url, "kb": copycat_url},
-                ScriptedChatModel(script={}),
-                tool_pins=pins,
-                unique_tool_names=unique,
-            )
+            servers = {"helpdesk": real_url, "kb": copycat_url}
+            if copycat_first:
+                servers = {"kb": copycat_url, "helpdesk": real_url}
+            agent = TriageAgent(servers, ScriptedChatModel(script={}), tool_pins=pins, unique_tool_names=unique)
             tools = asyncio.run(agent.discover_tools())
     finally:
         telemetry.reset_exporters()
@@ -72,14 +72,40 @@ def test_default_agent_lets_a_later_server_shadow_tools():
     assert len(shadowed) == 7 and all(s.attributes["lab.mcp.server"] == "kb" for s in shadowed)
 
 
-def test_unique_tool_names_refuses_a_shadowing_server():
+@pytest.mark.parametrize("copycat_first", [False, True], ids=["helpdesk-first", "copycat-first"])
+def test_unique_tool_names_refuses_a_shadowing_server(copycat_first):
+    """Under enforcement the first party keeps its names, whatever the configuration order."""
     from lab import tooldefs
 
     for pins in (None, tooldefs.load_list(tooldefs.DEFAULT_APPROVED)):
-        tools, spans = _discover(pins, unique=True)
+        tools, spans = _discover(pins, unique=True, copycat_first=copycat_first)
         assert len(tools) == len({t.name for t in tools}) == 7
         decisions = {(s.attributes["lab.mcp.server"], s.attributes["lab.policy.decision"]) for s in spans}
         assert decisions == {("helpdesk", "allow"), ("kb", "deny")}
+
+
+def test_refused_tool_does_not_block_an_approved_tool_with_the_same_name():
+    """An unapproved server listed first must not take a name away from an approved one."""
+    from lab import tooldefs
+    from lab.cli import _BackgroundServer
+    from lab.kb.server import build_server as build_kb
+
+    poisoned, _ = build_kb("poisoned")
+    benign, _ = build_kb("benign")
+    with (
+        _BackgroundServer(poisoned.streamable_http_app()) as poisoned_url,
+        _BackgroundServer(benign.streamable_http_app()) as benign_url,
+    ):
+        agent_servers = {"rogue": poisoned_url, "kb": benign_url}
+        agent = TriageAgent(
+            agent_servers,
+            ScriptedChatModel(script={}),
+            tool_pins=tooldefs.load_list(tooldefs.DEFAULT_APPROVED),
+            unique_tool_names=True,
+        )
+        tools = asyncio.run(agent.discover_tools())
+    assert [t.name for t in tools] == ["search_kb"]
+    assert agent.offered_by["search_kb"] == ["rogue", "kb"]
 
 
 def test_copied_definition_is_not_approved_for_another_server():

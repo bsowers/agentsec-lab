@@ -131,7 +131,10 @@ class TriageAgent:
                 for tool in listed:
                     definition_id = tooldefs.definition_id(server, tool)
                     earlier = offered_by.setdefault(tool.name, [])
-                    if earlier and self.unique_tool_names:
+                    # Only a registered tool holds its name. A refused one must
+                    # not, or an unapproved server listed first could block an
+                    # approved tool by offering the same name.
+                    if self.unique_tool_names and tool.name in tools:
                         reason = "duplicate_name"
                     elif self.tool_pins is not None and definition_id not in self.tool_pins:
                         reason = "not_approved"
