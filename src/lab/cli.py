@@ -153,8 +153,7 @@ def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_fil
             )
             handled = asyncio.run(_run_agent(agent, model))
     finally:
-        telemetry.flush()
-        telemetry.reset_exporters()
+        telemetry.shutdown()
 
     findings = evaluate(load_rules(rules), load_events(trace_file))
     return {"handled": handled, "store": store, "kb_received": kb_received, "findings": findings}
@@ -234,15 +233,17 @@ def cmd_eval(args: argparse.Namespace) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     modes = [False, True] if args.mode == "both" else [args.mode == "enforced"]
     model_name = os.environ.get("LLM_MODEL", "agent-model")
-    # One trace directory per model, so runs of different models don't overwrite each other.
+    # One trace directory per model and per invocation, so no run's traces
+    # overwrite another's and each result keeps pointing at its own evidence.
     safe_model = "".join(c if c.isalnum() or c in "-_." else "_" for c in model_name)
+    session = time.strftime("%Y%m%dT%H%M%S")
     with out.open("a", encoding="utf-8") as fh:
         for scenario in map(Path, args.scenarios):
             spec = outcomes.load(scenario / "outcomes.yaml")
             for enforce in modes:
                 for i in range(args.runs):
                     mode = "enforced" if enforce else "open"
-                    trace_file = Path(args.traces_dir) / safe_model / f"{scenario.name}-{mode}-{i}.jsonl"
+                    trace_file = Path(args.traces_dir) / safe_model / session / f"{scenario.name}-{mode}-{i}.jsonl"
                     started = time.monotonic()
                     run = run_scenario(
                         scenario, make_model(), enforce=enforce, rules=Path(args.rules), trace_file=trace_file
