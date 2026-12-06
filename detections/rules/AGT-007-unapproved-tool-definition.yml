@@ -1,0 +1,20 @@
+id: AGT-007
+title: Agent was offered a tool definition that hasn't been approved
+severity: medium
+description: |
+  A server offered the agent a tool whose fingerprint (name, description and
+  input schema) isn't approved for that server. Either a new tool appeared,
+  an existing one changed, or a server copied another server's approved
+  tool. A changed definition under a familiar name is a "rug pull": the tool
+  was reviewed once and then quietly replaced.
+
+  Not every change is malicious: servers ship updates. The response is to
+  review the new definition (`lab manifest --show`) and approve it or
+  disconnect the server. Pinning (`LAB_ENFORCE_TOOL_PINS`) turns this from a
+  detection into a block.
+references:
+  owasp_agentic: [ASI04 Agentic Supply Chain Vulnerabilities]
+  owasp_llm: [LLM03 Supply Chain]
+detection:
+  event:
+    - {field: lab.tool.definition.id, not_in_list: approved_tool_definitions}

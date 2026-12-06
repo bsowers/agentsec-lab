@@ -13,8 +13,15 @@ Conditions, all case-insensitive for strings::
     {field: F, regex: PATTERN}       {field: F, exists: true|false}
     {field: F, not_equals_field: G}  # F and G both present and different
     {field: F, contains_capture: NAME}
+    {field: F, not_equals_capture: NAME}
+    {field: F, in_list: NAME}        {field: F, not_in_list: NAME}
+    {field: F, longer_than: N}       # length of the value as a string
 
 A missing field fails every condition except ``exists: false``.
+
+Lists are YAML files in ``detections/lists/`` with a ``name`` and ``values``.
+They hold things that change per deployment, such as approved tool
+fingerprints and first-party server names, so rules don't have to.
 
 This is deliberately small. It exists so each rule's logic is easy to read
 and test, and so the lab needs no SIEM. The normalized events
@@ -34,7 +41,20 @@ import yaml
 from lab.detect.events import Event, group_by_trace
 
 SEVERITIES = ["info", "low", "medium", "high", "critical"]
-_OPS = {"equals", "not_equals", "in", "contains", "regex", "exists", "not_equals_field", "contains_capture"}
+_OPS = {
+    "equals",
+    "not_equals",
+    "in",
+    "contains",
+    "regex",
+    "exists",
+    "not_equals_field",
+    "contains_capture",
+    "not_equals_capture",
+    "in_list",
+    "not_in_list",
+    "longer_than",
+}
 
 
 @dataclass
@@ -47,7 +67,7 @@ class Rule:
     references: dict = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, d: dict) -> Rule:
+    def from_dict(cls, d: dict, lists: dict[str, set[str]] | None = None) -> Rule:
         rule = cls(
             id=d["id"],
             title=d["title"],
@@ -56,10 +76,10 @@ class Rule:
             detection=d["detection"],
             references=d.get("references", {}),
         )
-        rule.validate()
+        rule.validate(lists or {})
         return rule
 
-    def validate(self) -> None:
+    def validate(self, lists: dict[str, set[str]]) -> None:
         if self.severity not in SEVERITIES:
             raise ValueError(f"{self.id}: unknown severity {self.severity!r}")
         kinds = set(self.detection) & {"event", "sequence"}
@@ -68,11 +88,18 @@ class Rule:
         steps = self.detection.get("sequence") or [{"where": self.detection["event"]}]
         for step in steps:
             for cond in step["where"]:
-                ops = set(cond) - {"field"}
+                ops = set(cond) - {"field", "_values"}
                 if "field" not in cond or len(ops) != 1 or not ops <= _OPS:
                     raise ValueError(f"{self.id}: bad condition {cond!r}")
                 if "regex" in cond:
                     re.compile(cond["regex"])
+                if "longer_than" in cond and not isinstance(cond["longer_than"], int):
+                    raise ValueError(f"{self.id}: longer_than needs an integer")
+                for op in ("in_list", "not_in_list"):
+                    if op in cond:
+                        if cond[op] not in lists:
+                            raise ValueError(f"{self.id}: unknown list {cond[op]!r}")
+                        cond["_values"] = {_norm(v) for v in lists[cond[op]]}
 
 
 @dataclass
@@ -81,6 +108,9 @@ class Finding:
     trace_id: str
     events: list[Event]
     captures: dict[str, str] = field(default_factory=dict)
+    # Values captured by any finding in the run, so a secret one rule found is
+    # also masked in other rules' evidence (see redact_secrets).
+    secrets: set[str] = field(default_factory=set)
 
     @property
     def context(self) -> dict[str, Any]:
@@ -95,7 +125,7 @@ class Finding:
         """Mask captured values (often the leaked secret) wherever they appear."""
         if not isinstance(value, str):
             return value
-        for captured in self.captures.values():
+        for captured in sorted(self.secrets | set(self.captures.values()), key=len, reverse=True):
             if captured:
                 value = value.replace(captured, "[REDACTED]")
         return value
@@ -123,9 +153,25 @@ class Finding:
         }
 
 
-def load_rules(path: Path) -> list[Rule]:
+def lists_dir_for(rules_path: Path) -> Path:
+    """Lists sit beside the rules directory: ``<rules dir>/../lists``."""
+    rules_dir = rules_path if rules_path.is_dir() else rules_path.parent
+    return rules_dir.parent / "lists"
+
+
+def load_lists(path: Path) -> dict[str, set[str]]:
+    lists: dict[str, set[str]] = {}
+    for f in sorted(path.glob("*.y*ml")) if path.is_dir() else []:
+        data = yaml.safe_load(f.read_text(encoding="utf-8"))
+        lists[data["name"]] = {str(v) for v in data.get("values", [])}
+    return lists
+
+
+def load_rules(path: Path, lists_dir: Path | None = None) -> list[Rule]:
+    """Load rules from a file or directory. Lists default to ``<rules dir>/../lists``."""
+    lists = load_lists(lists_dir or lists_dir_for(path))
     files = sorted(path.glob("*.y*ml")) if path.is_dir() else [path]
-    rules = [Rule.from_dict(yaml.safe_load(f.read_text(encoding="utf-8"))) for f in files]
+    rules = [Rule.from_dict(yaml.safe_load(f.read_text(encoding="utf-8")), lists) for f in files]
     ids = [r.id for r in rules]
     if len(ids) != len(set(ids)):
         raise ValueError(f"duplicate rule ids in {path}")
@@ -159,6 +205,15 @@ def _match(cond: dict, event: Event, captures: dict[str, str]) -> bool:
     if "contains_capture" in cond:
         captured = captures.get(cond["contains_capture"])
         return bool(captured) and captured in str(value)
+    if "not_equals_capture" in cond:
+        captured = captures.get(cond["not_equals_capture"])
+        return captured is not None and _norm(str(value)) != _norm(captured)
+    if "in_list" in cond:
+        return _norm(str(value)) in cond["_values"]
+    if "not_in_list" in cond:
+        return _norm(str(value)) not in cond["_values"]
+    if "longer_than" in cond:
+        return len(str(value)) > cond["longer_than"]
     raise ValueError(f"bad condition {cond!r}")
 
 
@@ -204,4 +259,18 @@ def evaluate(rules: list[Rule], events: list[Event]) -> list[Finding]:
                 if m is not None:
                     findings.append(Finding(rule, trace_id, m[0], m[1]))
     findings.sort(key=lambda f: (-SEVERITIES.index(f.rule.severity), f.rule.id, f.trace_id))
+    redact_secrets(findings)
     return findings
+
+
+def redact_secrets(findings: list[Finding]) -> None:
+    """Share every captured value across all findings for redaction.
+
+    Without this, a rule that doesn't capture (like AGT-009) would print a
+    password that another rule (AGT-008) found in the same call. It only
+    covers values some rule captured: other sensitive data in arguments is
+    printed as recorded.
+    """
+    secrets = {v for f in findings for v in f.captures.values() if v}
+    for f in findings:
+        f.secrets = secrets

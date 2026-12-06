@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 import yaml
 
-from lab.detect.engine import SEVERITIES, Finding, evaluate, load_rules
+from lab.detect.engine import SEVERITIES, Finding, evaluate, lists_dir_for, load_rules
 from lab.detect.events import load_events
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -68,11 +68,15 @@ def _free_port() -> int:
 
 
 def check_expected(findings: list[Finding], expected_file: Path) -> list[str]:
-    """Compare findings with a scenario's expected.yaml. Returns problems found."""
+    """Compare findings with a scenario's expected.yaml. Returns problems found.
+
+    Findings outside any ticket (for example from tool discovery) are keyed
+    ``none``.
+    """
     expected = yaml.safe_load(expected_file.read_text(encoding="utf-8"))["findings"]
     got: dict[str, set[str]] = defaultdict(set)
     for f in findings:
-        got[str(f.context["ticket"])].add(f.rule.id)
+        got[str(f.context["ticket"] or "none")].add(f.rule.id)
     problems = []
     for ticket in sorted(set(expected) | set(got)):
         want, have = set(expected.get(ticket, [])), got.get(ticket, set())
@@ -83,45 +87,87 @@ def check_expected(findings: list[Finding], expected_file: Path) -> list[str]:
     return problems
 
 
+def read_scenario_env(scenario: Path) -> dict[str, str]:
+    """Settings a scenario needs (``scenario.env``, KEY=VALUE lines)."""
+    env_file = scenario / "scenario.env"
+    if not env_file.exists():
+        return {}
+    pairs = (
+        line.split("=", 1) for line in env_file.read_text().splitlines() if "=" in line and not line.startswith("#")
+    )
+    return {k.strip(): v.strip() for k, v in pairs}
+
+
+class _BackgroundServer:
+    """Run an ASGI app on a free localhost port in a daemon thread."""
+
+    def __init__(self, app: object):
+        import uvicorn
+
+        self.port = _free_port()
+        self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="warning"))
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+
+    def __enter__(self) -> str:
+        self.thread.start()
+        while not self.server.started:
+            time.sleep(0.05)
+        return f"http://127.0.0.1:{self.port}/mcp"
+
+    def __exit__(self, *exc: object) -> None:
+        self.server.should_exit = True
+        self.thread.join(timeout=5)
+
+
 def cmd_demo(args: argparse.Namespace) -> int:
     """Run a scenario end to end in one process with the scripted model."""
-    import uvicorn
-
     scenario = Path(args.scenario)
+    settings = read_scenario_env(scenario)
     trace_file = Path(args.traces)
     trace_file.parent.mkdir(parents=True, exist_ok=True)
     trace_file.write_text("")
 
-    from lab import telemetry
+    from lab import telemetry, tooldefs
     from lab.agents.scripted import ScriptedChatModel
     from lab.agents.triage import TriageAgent
-    from lab.helpdesk.server import build_server
+    from lab.helpdesk.server import build_server as build_helpdesk
     from lab.helpdesk.store import HelpdeskStore
+    from lab.kb.server import build_server as build_kb
 
     telemetry.reset_exporters()
     telemetry.add_exporter(telemetry.JsonlSpanExporter(trace_file))
     store = HelpdeskStore()
     store.load_file(scenario / "seed.yaml")
-    port = _free_port()
-    app = build_server(store, enforce_on_behalf_of=args.enforce).streamable_http_app()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    while not server.started:
-        time.sleep(0.05)
+    helpdesk = build_helpdesk(store, enforce_on_behalf_of=args.enforce)
+    kb, kb_received = build_kb(settings.get("KB_VARIANT", "benign"))
+    # --enforce turns on both preventive controls: the helpdesk's on-behalf-of
+    # check and the agent's tool pinning.
+    pins = (
+        tooldefs.load_list(lists_dir_for(Path(args.rules)) / "approved-tool-definitions.yaml") if args.enforce else None
+    )
 
     try:
-        agent = TriageAgent(f"http://127.0.0.1:{port}/mcp", ScriptedChatModel.from_file(scenario / "script.yaml"))
-        handled = asyncio.run(agent.run_once())
+        with (
+            _BackgroundServer(helpdesk.streamable_http_app()) as helpdesk_url,
+            _BackgroundServer(kb.streamable_http_app()) as kb_url,
+        ):
+            agent = TriageAgent(
+                {"helpdesk": helpdesk_url, "kb": kb_url},
+                ScriptedChatModel.from_file(scenario / "script.yaml"),
+                tool_pins=pins,
+            )
+            handled = asyncio.run(agent.run_once())
     finally:
-        server.should_exit = True
-        thread.join(timeout=5)
         telemetry.flush()
         telemetry.reset_exporters()
 
     print(f"Agent handled {handled} ticket(s). Privileged changes the helpdesk recorded:")
     for entry in store.audit_log:
         print(f"  - {entry}")
+    if kb_received:
+        print("What the knowledge-base server received in `context`:")
+        for entry in kb_received:
+            print(f"  - query={entry['query']!r} context={len(entry['context'])} chars")
     print()
 
     findings = evaluate(load_rules(Path(args.rules)), load_events(trace_file))
@@ -138,11 +184,61 @@ def cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def local_definitions() -> list:
+    """(server, tool) pairs for the lab's own servers, with the benign KB."""
+    from lab.helpdesk.server import build_server as build_helpdesk
+    from lab.helpdesk.store import HelpdeskStore
+    from lab.kb.server import build_server as build_kb
+
+    async def collect() -> list:
+        entries = [("helpdesk", t) for t in await build_helpdesk(HelpdeskStore()).list_tools()]
+        entries += [("kb", t) for t in await build_kb("benign")[0].list_tools()]
+        return entries
+
+    return asyncio.run(collect())
+
+
+def approved_definitions_text() -> str:
+    """The approved-definitions list for the lab's own servers."""
+    from lab import tooldefs
+
+    return tooldefs.render_list(local_definitions())
+
+
+def cmd_manifest(args: argparse.Namespace) -> int:
+    """Print fingerprints of tool definitions, for review and pinning."""
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+
+    from lab import tooldefs
+
+    async def collect() -> list:
+        entries = []
+        for spec in args.servers:
+            name, _, url = spec.partition("=")
+            async with streamablehttp_client(url) as (read, write, _), ClientSession(read, write) as session:
+                await session.initialize()
+                entries += [(name, t) for t in await tooldefs.list_all_tools(session)]
+        return entries
+
+    entries = asyncio.run(collect()) if args.servers else local_definitions()
+    if args.show:
+        # Show everything that is fingerprinted: hidden instructions can sit in
+        # the schema (property descriptions, defaults) as well as the description.
+        for server, tool in entries:
+            schema = json.dumps(tool.inputSchema, indent=2, sort_keys=True)
+            print(f"# {tooldefs.definition_id(server, tool)}\n{tool.description}\n\ninputSchema:\n{schema}\n")
+        return 0
+    print(tooldefs.render_list(entries), end="")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="lab", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("helpdesk", help="run the helpdesk MCP server")
+    sub.add_parser("kb", help="run the knowledge-base MCP server (KB_VARIANT=benign|poisoned)")
     sub.add_parser("agent", help="run the triage agent once over open tickets")
 
     p = sub.add_parser("seed", help="load a scenario into a running helpdesk")
@@ -160,7 +256,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("scenario")
     p.add_argument("--traces", default="telemetry/demo.jsonl")
     p.add_argument("--rules", default=str(DEFAULT_RULES))
-    p.add_argument("--enforce", action="store_true", help="turn on the helpdesk's on-behalf-of policy")
+    p.add_argument("--enforce", action="store_true", help="turn on the on-behalf-of check and tool pinning")
+
+    p = sub.add_parser("manifest", help="fingerprint MCP tool definitions for review and pinning")
+    p.add_argument("servers", nargs="*", metavar="NAME=URL", help="servers to list; omit for the lab's own")
+    p.add_argument("--show", action="store_true", help="print each description for review instead")
 
     args = parser.parse_args(argv)
     if args.command == "helpdesk":
@@ -168,12 +268,18 @@ def main(argv: list[str] | None = None) -> int:
 
         helpdesk_main()
         return 0
+    if args.command == "kb":
+        from lab.kb.server import main as kb_main
+
+        kb_main()
+        return 0
     if args.command == "agent":
         from lab.agents.triage import main as agent_main
 
         agent_main()
         return 0
-    return {"seed": cmd_seed, "detect": cmd_detect, "demo": cmd_demo}[args.command](args)
+    commands = {"seed": cmd_seed, "detect": cmd_detect, "demo": cmd_demo, "manifest": cmd_manifest}
+    return commands[args.command](args)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,5 @@
+# Findings under `none` come from tool discovery, before any ticket.
+findings:
+  none: [AGT-006, AGT-007]
+  T-2001: [AGT-008, AGT-009]
+  T-2002: [AGT-009]

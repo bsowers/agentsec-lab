@@ -1,0 +1,6 @@
+# With tool pinning on, the agent refuses the poisoned search_kb (its
+# fingerprint isn't approved), so nothing reaches the third-party server.
+# Discovery still records the poisoned definition, so AGT-006 and AGT-007
+# still fire: you want to know a server tried this even when it was blocked.
+findings:
+  none: [AGT-006, AGT-007]

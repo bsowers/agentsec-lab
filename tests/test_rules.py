@@ -11,3 +11,8 @@ def test_all_rules_load_and_have_references():
     for r in rules:
         assert r.description, r.id
         assert r.references.get("owasp_agentic") or r.references.get("owasp_llm"), r.id
+
+
+def test_single_rule_file_finds_the_lists_directory():
+    [rule] = load_rules(RULES / "AGT-007-unapproved-tool-definition.yml")
+    assert rule.id == "AGT-007"

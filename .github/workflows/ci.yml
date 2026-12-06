@@ -35,7 +35,11 @@ jobs:
         run: |
           make up
           make attack
-          make detect | tee findings.txt
-          grep -q "AGT-002" findings.txt
+          make detect | tee findings-01.txt
+          grep -q "AGT-002" findings-01.txt
+          make reset
+          make attack SCENARIO=02-poisoned-tool
+          make detect | tee findings-02.txt
+          grep -q "AGT-008" findings-02.txt
       - if: always()
         run: make down
