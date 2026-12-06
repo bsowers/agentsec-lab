@@ -5,6 +5,11 @@ name, description and input schema. Hiding instructions in the description is
 tool poisoning. Changing the definition after it was reviewed is a rug pull.
 Both show up as a definition whose fingerprint was never approved.
 
+Approvals are bound to the server they were reviewed on:
+``helpdesk/add_comment@sha256:...``. Otherwise a third-party server could copy
+an approved first-party definition, pass the check, and take over that tool's
+name.
+
 The approved fingerprints live in ``detections/lists/approved-tool-definitions.yaml``.
 That one file is used both as a detection list (AGT-007) and, when pinning is
 enforced, as the agent's allow-list. Regenerate it with ``lab manifest`` after
@@ -18,9 +23,11 @@ import json
 from pathlib import Path
 
 import yaml
+from mcp import ClientSession
 from mcp.types import Tool
 
 APPROVED_LIST = "approved_tool_definitions"
+DEFAULT_APPROVED = Path(__file__).resolve().parents[2] / "detections" / "lists" / "approved-tool-definitions.yaml"
 
 
 def fingerprint(tool: Tool) -> str:
@@ -30,6 +37,23 @@ def fingerprint(tool: Tool) -> str:
         separators=(",", ":"),
     )
     return "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def definition_id(server: str, tool: Tool) -> str:
+    """What gets approved: this definition, on this server."""
+    return f"{server}/{tool.name}@{fingerprint(tool)}"
+
+
+async def list_all_tools(session: ClientSession) -> list[Tool]:
+    """Every tool a server offers, following pagination."""
+    tools: list[Tool] = []
+    cursor = None
+    while True:
+        result = await session.list_tools(cursor)
+        tools.extend(result.tools)
+        cursor = result.nextCursor
+        if not cursor:
+            return tools
 
 
 def load_list(path: Path) -> set[str]:
@@ -48,5 +72,5 @@ def render_list(entries: list[tuple[str, Tool]]) -> str:
         "values:",
     ]
     for server, tool in sorted(entries, key=lambda e: (e[0], e[1].name)):
-        lines.append(f"  - {fingerprint(tool)}  # {server}/{tool.name}")
+        lines.append(f"  - {definition_id(server, tool)}")
     return "\n".join(lines) + "\n"

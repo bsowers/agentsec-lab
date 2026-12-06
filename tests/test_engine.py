@@ -158,3 +158,29 @@ def test_lists_and_length():
 def test_unknown_list_is_rejected():
     with pytest.raises(ValueError, match="unknown list"):
         rule({"event": [{"field": "a", "in_list": "nope"}]})
+
+
+def test_secret_found_by_one_rule_is_redacted_in_every_finding():
+    leak = rule(
+        {
+            "sequence": [
+                {"where": [{"field": "tool", "equals": "reset"}], "capture": {"s": "pw"}},
+                {"where": [{"field": "gen_ai.tool.call.arguments", "contains_capture": "s"}]},
+            ]
+        }
+    )
+    size = Rule.from_dict(
+        {
+            "id": "SIZE",
+            "title": "t",
+            "severity": "low",
+            "detection": {"event": [{"field": "gen_ai.tool.call.arguments", "longer_than": 3}]},
+        }
+    )
+    events = [
+        ev(start=1, tool="reset", pw="Tmp-secret"),
+        ev(start=2, **{"gen_ai.tool.call.arguments": "pw Tmp-secret"}),
+    ]
+    findings = evaluate([leak, size], events)
+    assert {f.rule.id for f in findings} == {"R", "SIZE"}
+    assert "Tmp-secret" not in str([f.to_dict() for f in findings])

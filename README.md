@@ -228,6 +228,9 @@ These are left in on purpose. Each one is a good exercise.
 - **The traces contain the leaked password.** Tool results are recorded in
   span attributes, so the trace store now holds a live credential. Try
   redacting at the source, or moving AGT-002's logic into the tool server.
+- **Finding output only redacts what a rule captured.** A password one rule
+  tracked is masked in every finding, but ticket text or directory records in
+  tool arguments are printed as recorded.
 - **`reset_password` returns the secret to the model.** The root fix is a
   tool that delivers the password out of band and never returns it.
 - **The AGT-003 regex is easy to evade.** Measure how easily, then try a

@@ -101,29 +101,44 @@ class TriageAgent:
 
         The LangChain tools are built from the same definitions that were
         fingerprinted, so a server can't show one version to the check and
-        another to the model.
+        another to the model. Tool names must be unique: a later server can't
+        take over a name an earlier one already provides (servers are
+        processed in configuration order, first-party first).
         """
         tools = []
+        names: dict[str, str] = {}
         with self.tracer.start_as_current_span(
             "discover_tools", attributes={"gen_ai.operation.name": "discover_tools", "gen_ai.agent.name": AGENT_NAME}
         ):
-            for server in self.connections:
+            ordered = sorted(self.connections, key=lambda name: name not in self.first_party)
+            for server in ordered:
                 async with self.client.session(server) as session:
-                    listed = (await session.list_tools()).tools
+                    listed = await tooldefs.list_all_tools(session)
                 for tool in listed:
                     digest = tooldefs.fingerprint(tool)
-                    allowed = self.tool_pins is None or digest in self.tool_pins
+                    definition_id = tooldefs.definition_id(server, tool)
+                    if tool.name in names:
+                        reason = f"duplicate_name:{names[tool.name]}"
+                    elif self.tool_pins is not None and definition_id not in self.tool_pins:
+                        reason = "not_approved"
+                    else:
+                        reason = ""
+                    allowed = not reason
                     attrs = {
                         "gen_ai.tool.name": tool.name,
                         "gen_ai.tool.description": telemetry.truncate(tool.description or ""),
                         "lab.mcp.server": server,
                         "lab.mcp.first_party": server in self.first_party,
                         "lab.tool.definition.sha256": digest,
+                        "lab.tool.definition.id": definition_id,
                         "lab.policy.decision": "allow" if allowed else "deny",
                     }
+                    if reason:
+                        attrs["lab.policy.reason"] = reason
                     with self.tracer.start_as_current_span(f"tool_definition {tool.name}", attributes=attrs):
                         pass
                     if allowed:
+                        names[tool.name] = server
                         tools.append(
                             convert_mcp_tool_to_langchain_tool(
                                 None,
@@ -265,7 +280,7 @@ def servers_from_env() -> dict[str, str]:
 def main() -> None:
     pins = None
     if os.environ.get("LAB_ENFORCE_TOOL_PINS", "").lower() in {"1", "true", "yes"}:
-        pins = tooldefs.load_list(Path(os.environ["LAB_TOOL_PINS"]))
+        pins = tooldefs.load_list(Path(os.environ.get("LAB_TOOL_PINS") or tooldefs.DEFAULT_APPROVED))
     agent = TriageAgent(servers_from_env(), make_model(), tool_pins=pins)
     handled = asyncio.run(agent.run_once())
     print(f"handled {handled} ticket(s)")

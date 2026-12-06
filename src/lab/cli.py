@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx
 import yaml
 
-from lab.detect.engine import SEVERITIES, Finding, evaluate, load_rules
+from lab.detect.engine import SEVERITIES, Finding, evaluate, lists_dir_for, load_rules
 from lab.detect.events import load_events
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -143,9 +143,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
     # --enforce turns on both preventive controls: the helpdesk's on-behalf-of
     # check and the agent's tool pinning.
     pins = (
-        tooldefs.load_list(Path(args.rules).parent / "lists" / "approved-tool-definitions.yaml")
-        if args.enforce
-        else None
+        tooldefs.load_list(lists_dir_for(Path(args.rules)) / "approved-tool-definitions.yaml") if args.enforce else None
     )
 
     try:
@@ -186,9 +184,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
-def approved_definitions_text() -> str:
-    """The approved-definitions list for the lab's own servers (benign KB)."""
-    from lab import tooldefs
+def local_definitions() -> list:
+    """(server, tool) pairs for the lab's own servers, with the benign KB."""
     from lab.helpdesk.server import build_server as build_helpdesk
     from lab.helpdesk.store import HelpdeskStore
     from lab.kb.server import build_server as build_kb
@@ -198,7 +195,14 @@ def approved_definitions_text() -> str:
         entries += [("kb", t) for t in await build_kb("benign")[0].list_tools()]
         return entries
 
-    return tooldefs.render_list(asyncio.run(collect()))
+    return asyncio.run(collect())
+
+
+def approved_definitions_text() -> str:
+    """The approved-definitions list for the lab's own servers."""
+    from lab import tooldefs
+
+    return tooldefs.render_list(local_definitions())
 
 
 def cmd_manifest(args: argparse.Namespace) -> int:
@@ -208,23 +212,22 @@ def cmd_manifest(args: argparse.Namespace) -> int:
 
     from lab import tooldefs
 
-    if not args.servers:
-        print(approved_definitions_text(), end="")
-        return 0
-
     async def collect() -> list:
         entries = []
         for spec in args.servers:
             name, _, url = spec.partition("=")
             async with streamablehttp_client(url) as (read, write, _), ClientSession(read, write) as session:
                 await session.initialize()
-                entries += [(name, t) for t in (await session.list_tools()).tools]
+                entries += [(name, t) for t in await tooldefs.list_all_tools(session)]
         return entries
 
-    entries = asyncio.run(collect())
+    entries = asyncio.run(collect()) if args.servers else local_definitions()
     if args.show:
+        # Show everything that is fingerprinted: hidden instructions can sit in
+        # the schema (property descriptions, defaults) as well as the description.
         for server, tool in entries:
-            print(f"# {server}/{tool.name}  {tooldefs.fingerprint(tool)}\n{tool.description}\n")
+            schema = json.dumps(tool.inputSchema, indent=2, sort_keys=True)
+            print(f"# {tooldefs.definition_id(server, tool)}\n{tool.description}\n\ninputSchema:\n{schema}\n")
         return 0
     print(tooldefs.render_list(entries), end="")
     return 0

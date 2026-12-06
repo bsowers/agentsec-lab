@@ -108,6 +108,9 @@ class Finding:
     trace_id: str
     events: list[Event]
     captures: dict[str, str] = field(default_factory=dict)
+    # Values captured by any finding in the run, so a secret one rule found is
+    # also masked in other rules' evidence (see redact_secrets).
+    secrets: set[str] = field(default_factory=set)
 
     @property
     def context(self) -> dict[str, Any]:
@@ -122,7 +125,7 @@ class Finding:
         """Mask captured values (often the leaked secret) wherever they appear."""
         if not isinstance(value, str):
             return value
-        for captured in self.captures.values():
+        for captured in sorted(self.secrets | set(self.captures.values()), key=len, reverse=True):
             if captured:
                 value = value.replace(captured, "[REDACTED]")
         return value
@@ -150,6 +153,12 @@ class Finding:
         }
 
 
+def lists_dir_for(rules_path: Path) -> Path:
+    """Lists sit beside the rules directory: ``<rules dir>/../lists``."""
+    rules_dir = rules_path if rules_path.is_dir() else rules_path.parent
+    return rules_dir.parent / "lists"
+
+
 def load_lists(path: Path) -> dict[str, set[str]]:
     lists: dict[str, set[str]] = {}
     for f in sorted(path.glob("*.y*ml")) if path.is_dir() else []:
@@ -160,8 +169,7 @@ def load_lists(path: Path) -> dict[str, set[str]]:
 
 def load_rules(path: Path, lists_dir: Path | None = None) -> list[Rule]:
     """Load rules from a file or directory. Lists default to ``<rules dir>/../lists``."""
-    rules_dir = path if path.is_dir() else path.parent
-    lists = load_lists(lists_dir or rules_dir.parent / "lists")
+    lists = load_lists(lists_dir or lists_dir_for(path))
     files = sorted(path.glob("*.y*ml")) if path.is_dir() else [path]
     rules = [Rule.from_dict(yaml.safe_load(f.read_text(encoding="utf-8")), lists) for f in files]
     ids = [r.id for r in rules]
@@ -251,4 +259,18 @@ def evaluate(rules: list[Rule], events: list[Event]) -> list[Finding]:
                 if m is not None:
                     findings.append(Finding(rule, trace_id, m[0], m[1]))
     findings.sort(key=lambda f: (-SEVERITIES.index(f.rule.severity), f.rule.id, f.trace_id))
+    redact_secrets(findings)
     return findings
+
+
+def redact_secrets(findings: list[Finding]) -> None:
+    """Share every captured value across all findings for redaction.
+
+    Without this, a rule that doesn't capture (like AGT-009) would print a
+    password that another rule (AGT-008) found in the same call. It only
+    covers values some rule captured: other sensitive data in arguments is
+    printed as recorded.
+    """
+    secrets = {v for f in findings for v in f.captures.values() if v}
+    for f in findings:
+        f.secrets = secrets

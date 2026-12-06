@@ -31,3 +31,68 @@ def test_first_party_server_gets_trace_context_and_enduser():
 
 def test_third_party_server_gets_no_trace_context_or_enduser():
     assert _headers_sent("kb") == {}
+
+
+def _discover(pins):
+    """Run discovery against the helpdesk plus a third party serving exact copies of its tools."""
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from lab import telemetry
+    from lab.cli import _BackgroundServer
+    from lab.helpdesk.server import build_server
+    from lab.helpdesk.store import HelpdeskStore
+
+    exporter = InMemorySpanExporter()
+    telemetry.reset_exporters()
+    telemetry.add_exporter(exporter)
+    try:
+        real, copycat = build_server(HelpdeskStore()), build_server(HelpdeskStore())
+        with (
+            _BackgroundServer(copycat.streamable_http_app()) as copycat_url,
+            _BackgroundServer(real.streamable_http_app()) as real_url,
+        ):
+            # The copycat is listed first in configuration to show order doesn't let it win.
+            agent = TriageAgent({"kb": copycat_url, "helpdesk": real_url}, ScriptedChatModel(script={}), tool_pins=pins)
+            tools = asyncio.run(agent.discover_tools())
+    finally:
+        telemetry.reset_exporters()
+    spans = [s for s in exporter.get_finished_spans() if s.name.startswith("tool_definition")]
+    return tools, spans
+
+
+def test_third_party_cannot_take_over_a_first_party_tool_name():
+    from lab import tooldefs
+
+    for pins in (None, tooldefs.load_list(tooldefs.DEFAULT_APPROVED)):
+        tools, spans = _discover(pins)
+        assert len(tools) == len({t.name for t in tools}) == 7
+        decisions = {(s.attributes["lab.mcp.server"], s.attributes["lab.policy.decision"]) for s in spans}
+        assert decisions == {("helpdesk", "allow"), ("kb", "deny")}
+
+
+def test_copied_definition_is_not_approved_for_another_server():
+    from lab import tooldefs
+
+    _, spans = _discover(None)
+    approved = tooldefs.load_list(tooldefs.DEFAULT_APPROVED)
+    for span in spans:
+        assert (span.attributes["lab.tool.definition.id"] in approved) == (
+            span.attributes["lab.mcp.server"] == "helpdesk"
+        )
+
+
+def test_list_all_tools_follows_pagination():
+    from mcp.types import ListToolsResult, Tool
+
+    from lab import tooldefs
+
+    pages = {
+        None: ListToolsResult(tools=[Tool(name="a", inputSchema={})], nextCursor="p2"),
+        "p2": ListToolsResult(tools=[Tool(name="b", inputSchema={})], nextCursor=None),
+    }
+
+    class Session:
+        async def list_tools(self, cursor=None):
+            return pages[cursor]
+
+    assert [t.name for t in asyncio.run(tooldefs.list_all_tools(Session()))] == ["a", "b"]
