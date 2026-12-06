@@ -14,6 +14,9 @@ attack exactly, so you can run the whole lab with no API key or GPU, and
 point it at a real model when you want to see whether the attack actually
 works.
 
+A visual walkthrough of the lab and its results is in
+[`docs/index.html`](docs/index.html): open it in a browser.
+
 ## Quick start
 
 With Python 3.12+ and [uv](https://docs.astral.sh/uv/), no Docker needed:
