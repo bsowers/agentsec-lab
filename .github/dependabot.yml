@@ -6,6 +6,12 @@ updates:
   - package-ecosystem: uv
     directory: /
     schedule: {interval: weekly}
+    ignore:
+      # langchain-mcp-adapters still imports MCP SDK 1.x APIs that 2.x renamed
+      # (FastMCP became MCPServer, RequestContext moved). Remove this once the
+      # adapters support mcp 2.x, then drop the "<2" pin in pyproject.toml.
+      - dependency-name: mcp
+        versions: [">=2"]
   - package-ecosystem: docker-compose
     directory: /
     schedule: {interval: weekly}
