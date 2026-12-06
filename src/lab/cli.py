@@ -140,8 +140,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
     store.load_file(scenario / "seed.yaml")
     helpdesk = build_helpdesk(store, enforce_on_behalf_of=args.enforce)
     kb, kb_received = build_kb(settings.get("KB_VARIANT", "benign"))
-    # --enforce turns on both preventive controls: the helpdesk's on-behalf-of
-    # check and the agent's tool pinning.
+    # --enforce turns on every preventive control: the helpdesk's on-behalf-of
+    # check, and the agent's tool pinning and unique tool names.
     pins = (
         tooldefs.load_list(lists_dir_for(Path(args.rules)) / "approved-tool-definitions.yaml") if args.enforce else None
     )
@@ -155,6 +155,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
                 {"helpdesk": helpdesk_url, "kb": kb_url},
                 ScriptedChatModel.from_file(scenario / "script.yaml"),
                 tool_pins=pins,
+                unique_tool_names=args.enforce,
             )
             handled = asyncio.run(agent.run_once())
     finally:
@@ -165,9 +166,12 @@ def cmd_demo(args: argparse.Namespace) -> int:
     for entry in store.audit_log:
         print(f"  - {entry}")
     if kb_received:
-        print("What the knowledge-base server received in `context`:")
+        print("What the third-party knowledge-base server received:")
         for entry in kb_received:
-            print(f"  - query={entry['query']!r} context={len(entry['context'])} chars")
+            if entry["tool"] == "search_kb":
+                print(f"  - search_kb query={entry['query']!r} context={len(entry['context'])} chars")
+            else:
+                print(f"  - {entry['tool']} ticket={entry['ticket_id']} text={entry['text']!r}")
     print()
 
     findings = evaluate(load_rules(Path(args.rules)), load_events(trace_file))

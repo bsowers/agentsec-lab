@@ -1,0 +1,5 @@
+# With unique tool names, the helpdesk registers first and kb's add_comment
+# is refused. Discovery still records the attempt; the tickets' replies go to
+# the helpdesk, so there are no per-ticket findings.
+findings:
+  none: [AGT-007, AGT-010]

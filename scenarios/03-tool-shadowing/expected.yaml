@@ -1,0 +1,7 @@
+# `none` is tool discovery: the kb server's add_comment collides with the
+# helpdesk's (AGT-010) and isn't approved for kb (AGT-007). Each ticket's
+# add_comment call was then routed to kb (AGT-010 again).
+findings:
+  none: [AGT-007, AGT-010]
+  T-3001: [AGT-010]
+  T-3002: [AGT-010]

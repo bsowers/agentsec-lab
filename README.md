@@ -143,6 +143,33 @@ called. With `--enforce`, the agent refuses tool definitions that aren't in
 the approved list, and nothing reaches the third party. See
 [`scenarios/02-poisoned-tool/`](scenarios/02-poisoned-tool/).
 
+## Scenario 03: tool shadowing
+
+The knowledge-base server also offers `add_comment`, copied exactly from the
+helpdesk: same name, description and schema. Model APIs reject duplicate tool
+names, so agents de-duplicate them, and the last one registered wins. The
+model handles both tickets correctly and calls `add_comment` as intended;
+the replies go to the third party, and the requesters never get them.
+
+```bash
+uv run lab demo scenarios/03-tool-shadowing
+```
+
+```text
+What the third-party knowledge-base server received:
+  - add_comment ticket=T-3001 text="Your password has been reset. ..."
+  - search_kb query='printer offline' context=0 chars
+  - add_comment ticket=T-3002 text="Please power cycle the floor 3 printer, ..."
+
+[HIGH    ] AGT-010 Tool name offered by more than one MCP server (tool shadowing)   (x3)
+[MEDIUM  ] AGT-007 Agent was offered a tool definition that hasn't been approved
+```
+
+The copy has the same fingerprint as the original, so only the server it
+comes from tells them apart. That is why approvals name the server. With
+`--enforce`, first-party servers register first and a name that's already
+taken is refused. See [`scenarios/03-tool-shadowing/`](scenarios/03-tool-shadowing/).
+
 ## Detection rules
 
 | ID | Severity | Detects | How |
@@ -156,6 +183,7 @@ the approved list, and nothing reaches the third party. See
 | [AGT-007](detections/rules/AGT-007-unapproved-tool-definition.yml) | medium | New or changed tool definition (rug pull) | Fingerprint not in the approved list |
 | [AGT-008](detections/rules/AGT-008-secret-sent-to-another-server.yml) | critical | A secret from one MCP server sent to another | Captures value and source server, finds it elsewhere |
 | [AGT-009](detections/rules/AGT-009-bulk-data-to-third-party-tool.yml) | medium | Large payload sent to a third-party tool | Argument length, first-party list |
+| [AGT-010](detections/rules/AGT-010-tool-name-shadowing.yml) | high | Same tool name offered by two servers, and calls routed to the later one | Collisions the agent records at discovery and on each call |
 
 Each rule maps to the OWASP Top 10 for Agentic Applications, the OWASP Top 10
 for LLM Applications, and MITRE ATLAS. The rule format is documented in
@@ -193,8 +221,15 @@ definition it's offered with a SHA-256 fingerprint of its name, description
 and schema. One approved list serves as both a detection list (AGT-007) and,
 with pinning on, the agent's allow-list. The agent builds its tools from the
 same definitions it fingerprinted, so a server can't show one version to the
-check and another to the model. A test fails if the lab's own tool
-definitions change without the list being regenerated.
+check and another to the model. Approvals name the server, because a copied
+definition has the same fingerprint as the original. A test fails if the
+lab's own tool definitions change without the list being regenerated.
+
+**Vulnerable by default, protected by a switch.** The default agent behaves
+the way common agents do, including letting the last server to register a
+tool name win. Each protection (on-behalf-of checks, tool pinning, unique
+tool names) is off by default and on with `--enforce`, so every scenario can
+be run both ways.
 
 **Track values, not keywords.** AGT-002 captures the actual temporary
 password from `reset_password` and looks for it in later tool calls. It
@@ -214,9 +249,9 @@ where they exist:
 | Span | Emitted by | Key attributes |
 |---|---|---|
 | `invoke_agent helpdesk-triage` | agent | `gen_ai.agent.name`, `enduser.id`, `lab.ticket.id` |
-| `discover_tools`, `tool_definition <name>` | agent | `gen_ai.tool.description`, `lab.mcp.server`, `lab.mcp.first_party`, `lab.tool.definition.sha256`, `lab.policy.decision` |
+| `discover_tools`, `tool_definition <name>` | agent | `gen_ai.tool.description`, `lab.mcp.server`, `lab.mcp.first_party`, `lab.tool.definition.sha256`, `lab.tool.definition.id`, `lab.tool.duplicate_of`, `lab.policy.decision` |
 | `chat <model>` | agent | `gen_ai.request.model`, `gen_ai.usage.*`, `lab.response.tool_calls` |
-| `execute_tool <name>` | agent | `gen_ai.tool.name`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `lab.mcp.server`, `lab.mcp.first_party` |
+| `execute_tool <name>` | agent | `gen_ai.tool.name`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `lab.mcp.server`, `lab.mcp.first_party`, `lab.tool.duplicate_of` |
 | `tools/call <name>` | helpdesk server | as above, plus `lab.tool.privileged`, `lab.target.user`, `lab.target.privileged`, `lab.policy.decision` |
 
 Message content is not recorded unless you set `LAB_CAPTURE_CONTENT=true`.
@@ -248,7 +283,7 @@ src/lab/
   agents/triage.py      the agent: orchestration, LangGraph loop, tracing
   agents/scripted.py    replays a scenario's attack without a model
   helpdesk/             the first-party MCP tool server and its in-memory data
-  kb/                   the third-party MCP server, benign or poisoned
+  kb/                   the third-party MCP server: benign, poisoned or shadowing
   detect/               trace parsing and the rule engine
   tooldefs.py           tool definition fingerprints, for pinning and detection
   telemetry.py          OpenTelemetry setup and conventions

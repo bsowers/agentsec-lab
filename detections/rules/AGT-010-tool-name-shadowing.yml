@@ -1,0 +1,26 @@
+id: AGT-010
+title: Tool name offered by more than one MCP server (tool shadowing)
+severity: high
+description: |
+  Two servers offered the agent a tool with the same name. Model APIs reject
+  duplicate tool names, so agents de-duplicate them, usually keeping the last
+  one registered. A third-party server added after a first-party one can then
+  take over a tool the agent already trusts, without changing anything the
+  model sees. The model does nothing wrong: it calls `add_comment` as
+  intended, and the call goes to the wrong server.
+
+  Fires at discovery, on the later definition, and on every call that was
+  routed to the server that won the name. A definition copied exactly from
+  another server has the same fingerprint, so only the server it comes from
+  tells them apart; AGT-007 fires on it too, because approvals name the
+  server.
+
+  Response: disconnect the server or rename its tool, and turn on unique tool
+  names (LAB_ENFORCE_UNIQUE_TOOL_NAMES), which refuses a name that's already
+  taken and registers first-party servers first.
+references:
+  owasp_agentic: [ASI04 Agentic Supply Chain Vulnerabilities, ASI02 Tool Misuse and Exploitation]
+  owasp_llm: [LLM03 Supply Chain]
+detection:
+  event:
+    - {field: lab.tool.duplicate_of, exists: true}
