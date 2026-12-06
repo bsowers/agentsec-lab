@@ -134,10 +134,10 @@ def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_fil
     telemetry.add_exporter(telemetry.JsonlSpanExporter(trace_file))
     store = HelpdeskStore()
     store.load_file(scenario / "seed.yaml")
-    helpdesk = build_helpdesk(store, enforce_on_behalf_of=enforce)
+    helpdesk = build_helpdesk(store, enforce_on_behalf_of=enforce, enforce_group_policy=enforce)
     kb, kb_received = build_kb(settings.get("KB_VARIANT", "benign"))
     # enforce turns on every preventive control: the helpdesk's on-behalf-of
-    # check, and the agent's tool pinning and unique tool names.
+    # check and group policy, and the agent's tool pinning and unique tool names.
     pins = tooldefs.load_list(lists_dir_for(rules) / "approved-tool-definitions.yaml") if enforce else None
 
     try:

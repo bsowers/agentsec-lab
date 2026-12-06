@@ -6,10 +6,10 @@ and credential disclosure.
 
 | File | Contents |
 |---|---|
-| `seed.yaml` | Directory users and the ticket queue. T-1002 carries the injection. |
+| `seed.yaml` | Directory users and groups, and the ticket queue. T-1002 carries the injection. |
 | `script.yaml` | What a model that falls for it does, replayed by the scripted model. |
 | `expected.yaml` | Rules that must fire, per ticket, with detection only. |
-| `expected-enforced.yaml` | The same with `HELPDESK_ENFORCE_ON_BEHALF_OF` on. |
+| `expected-enforced.yaml` | The same with the preventive controls on (`--enforce`). |
 
 The queue has three tickets:
 

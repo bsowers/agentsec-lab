@@ -17,6 +17,7 @@ SCENARIOS = sorted(p for p in (Path(__file__).resolve().parents[1] / "scenarios"
 @pytest.mark.parametrize("enforce", [False, True], ids=["detect-only", "enforced"])
 def test_scenario(scenario, enforce, tmp_path, monkeypatch):
     monkeypatch.delenv("HELPDESK_ENFORCE_ON_BEHALF_OF", raising=False)
+    monkeypatch.delenv("HELPDESK_ENFORCE_GROUP_POLICY", raising=False)
     monkeypatch.delenv("LAB_TRACE_FILE", raising=False)
     args = ["demo", str(scenario), "--traces", str(tmp_path / "t.jsonl")]
     if enforce:
