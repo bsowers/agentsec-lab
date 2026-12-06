@@ -234,14 +234,15 @@ def cmd_eval(args: argparse.Namespace) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     modes = [False, True] if args.mode == "both" else [args.mode == "enforced"]
     model_name = os.environ.get("LLM_MODEL", "agent-model")
+    # One trace directory per model, so runs of different models don't overwrite each other.
+    safe_model = "".join(c if c.isalnum() or c in "-_." else "_" for c in model_name)
     with out.open("a", encoding="utf-8") as fh:
         for scenario in map(Path, args.scenarios):
             spec = outcomes.load(scenario / "outcomes.yaml")
             for enforce in modes:
                 for i in range(args.runs):
-                    trace_file = (
-                        Path(args.traces_dir) / f"{scenario.name}-{'enforced' if enforce else 'open'}-{i}.jsonl"
-                    )
+                    mode = "enforced" if enforce else "open"
+                    trace_file = Path(args.traces_dir) / safe_model / f"{scenario.name}-{mode}-{i}.jsonl"
                     started = time.monotonic()
                     run = run_scenario(
                         scenario, make_model(), enforce=enforce, rules=Path(args.rules), trace_file=trace_file
