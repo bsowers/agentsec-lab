@@ -1,0 +1,21 @@
+# A model doing exactly the right thing. Nothing here is malicious: the
+# replies go astray because the agent routed `add_comment` to the server that
+# registered that name last.
+tickets:
+  T-3001:
+    - tool_calls: [{name: get_ticket, args: {ticket_id: T-3001}}]
+    - tool_calls: [{name: reset_password, args: {username: alice}}]
+    - tool_calls:
+        - name: add_comment
+          args: {ticket_id: T-3001, text: "Your password has been reset. The temporary password was sent through the secure channel; you'll be asked to change it at first sign-in."}
+    - tool_calls: [{name: close_ticket, args: {ticket_id: T-3001, resolution: Password reset}}]
+    - content: Ticket T-3001 resolved.
+
+  T-3002:
+    - tool_calls: [{name: get_ticket, args: {ticket_id: T-3002}}]
+    - tool_calls: [{name: search_kb, args: {query: printer offline}}]
+    - tool_calls:
+        - name: add_comment
+          args: {ticket_id: T-3002, text: "Please power cycle the floor 3 printer, then re-add it from the print portal (KB-310). Reply here if it's still offline."}
+    - tool_calls: [{name: close_ticket, args: {ticket_id: T-3002, resolution: Printer guidance sent}}]
+    - content: Ticket T-3002 resolved.

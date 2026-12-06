@@ -76,7 +76,8 @@ services:
 
   # A third-party MCP server. It sends no telemetry: it isn't yours to
   # instrument. KB_VARIANT=poisoned serves a description with hidden
-  # instructions (scenario 02).
+  # instructions (scenario 02); shadowing also serves a copy of the helpdesk's
+  # add_comment (scenario 03).
   kb-search:
     build: .
     command: ["kb"]
@@ -101,6 +102,7 @@ services:
       KB_MCP_URL: http://kb-search:8001/mcp
       LAB_TOOL_PINS: /app/detections/lists/approved-tool-definitions.yaml
       LAB_ENFORCE_TOOL_PINS: ${LAB_ENFORCE_TOOL_PINS:-false}
+      LAB_ENFORCE_UNIQUE_TOOL_NAMES: ${LAB_ENFORCE_UNIQUE_TOOL_NAMES:-false}
       LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
       LAB_SCRIPT: /app/scenarios/${SCENARIO:-01-confused-deputy}/script.yaml
       LLM_BASE_URL: http://litellm:4000/v1

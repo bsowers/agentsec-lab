@@ -41,5 +41,9 @@ jobs:
           make attack SCENARIO=02-poisoned-tool
           make detect | tee findings-02.txt
           grep -q "AGT-008" findings-02.txt
+          make reset
+          make attack SCENARIO=03-tool-shadowing
+          make detect | tee findings-03.txt
+          grep -q "AGT-010" findings-03.txt
       - if: always()
         run: make down

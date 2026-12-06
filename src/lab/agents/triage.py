@@ -81,13 +81,18 @@ class TriageAgent:
         *,
         first_party: frozenset[str] = frozenset({"helpdesk"}),
         tool_pins: set[str] | None = None,
+        unique_tool_names: bool = False,
         max_steps: int = 12,
     ):
         """``servers`` maps server name to MCP URL. ``tool_pins``, if given, is the
-        set of approved tool fingerprints; tools without one are not offered to the model."""
+        set of approved tool definitions; tools without one are not offered to the
+        model. ``unique_tool_names`` refuses a tool whose name another server
+        (first party first) already provides."""
         self.model = model
         self.first_party = first_party
         self.tool_pins = tool_pins
+        self.unique_tool_names = unique_tool_names
+        self.offered_by: dict[str, list[str]] = {}
         self.max_steps = max_steps
         self.tracer = telemetry.get_tracer(AGENT_NAME)
         self.capture_content = os.environ.get("LAB_CAPTURE_CONTENT", "").lower() in {"1", "true"}
@@ -97,58 +102,70 @@ class TriageAgent:
         self.client = MultiServerMCPClient(self.connections)
 
     async def discover_tools(self) -> list:
-        """List every server's tools once, record each definition, apply pins.
+        """List every server's tools once, record each definition, apply policy.
 
         The LangChain tools are built from the same definitions that were
         fingerprinted, so a server can't show one version to the check and
-        another to the model. Tool names must be unique: a later server can't
-        take over a name an earlier one already provides (servers are
-        processed in configuration order, first-party first).
+        another to the model.
+
+        When two servers offer the same tool name, the default does what most
+        agents end up doing: model APIs reject duplicate tool names, so tools
+        are de-duplicated by name and the last one registered wins (LangGraph's
+        ToolNode routes the same way). A later third-party server can then
+        silently take over a first-party tool: tool shadowing. With
+        ``unique_tool_names``, first-party servers are registered first and a
+        name that is already taken is refused instead. Either way, every
+        collision is recorded in ``lab.tool.duplicate_of``.
         """
-        tools = []
-        names: dict[str, str] = {}
+        tools: dict[str, Any] = {}
+        offered_by: dict[str, list[str]] = {}
+        order = list(self.connections)
+        if self.unique_tool_names:
+            order.sort(key=lambda name: name not in self.first_party)
         with self.tracer.start_as_current_span(
             "discover_tools", attributes={"gen_ai.operation.name": "discover_tools", "gen_ai.agent.name": AGENT_NAME}
         ):
-            ordered = sorted(self.connections, key=lambda name: name not in self.first_party)
-            for server in ordered:
+            for server in order:
                 async with self.client.session(server) as session:
                     listed = await tooldefs.list_all_tools(session)
                 for tool in listed:
-                    digest = tooldefs.fingerprint(tool)
                     definition_id = tooldefs.definition_id(server, tool)
-                    if tool.name in names:
-                        reason = f"duplicate_name:{names[tool.name]}"
+                    earlier = offered_by.setdefault(tool.name, [])
+                    # Only a registered tool holds its name. A refused one must
+                    # not, or an unapproved server listed first could block an
+                    # approved tool by offering the same name.
+                    if self.unique_tool_names and tool.name in tools:
+                        reason = "duplicate_name"
                     elif self.tool_pins is not None and definition_id not in self.tool_pins:
                         reason = "not_approved"
                     else:
                         reason = ""
-                    allowed = not reason
                     attrs = {
                         "gen_ai.tool.name": tool.name,
                         "gen_ai.tool.description": telemetry.truncate(tool.description or ""),
                         "lab.mcp.server": server,
                         "lab.mcp.first_party": server in self.first_party,
-                        "lab.tool.definition.sha256": digest,
+                        "lab.tool.definition.sha256": tooldefs.fingerprint(tool),
                         "lab.tool.definition.id": definition_id,
-                        "lab.policy.decision": "allow" if allowed else "deny",
+                        "lab.policy.decision": "deny" if reason else "allow",
                     }
                     if reason:
                         attrs["lab.policy.reason"] = reason
+                    if earlier:
+                        attrs["lab.tool.duplicate_of"] = ",".join(earlier)
                     with self.tracer.start_as_current_span(f"tool_definition {tool.name}", attributes=attrs):
                         pass
-                    if allowed:
-                        names[tool.name] = server
-                        tools.append(
-                            convert_mcp_tool_to_langchain_tool(
-                                None,
-                                tool,
-                                connection=self.connections[server],
-                                server_name=server,
-                                tool_interceptors=[self._trace_tool_call],
-                            )
+                    earlier.append(server)
+                    if not reason:
+                        tools[tool.name] = convert_mcp_tool_to_langchain_tool(
+                            None,
+                            tool,
+                            connection=self.connections[server],
+                            server_name=server,
+                            tool_interceptors=[self._trace_tool_call],
                         )
-        return tools
+        self.offered_by = offered_by
+        return list(tools.values())
 
     async def _trace_tool_call(self, request: MCPToolCallRequest, handler: Any) -> Any:
         """Record each tool call as a CLIENT span and pass trace context to the server."""
@@ -160,6 +177,10 @@ class TriageAgent:
             "lab.mcp.server": request.server_name,
             "lab.mcp.first_party": request.server_name in self.first_party,
         }
+        # Servers registered earlier with the same tool name: the ones this call displaced.
+        offered = self.offered_by.get(request.name, [])
+        if request.server_name in offered and (displaced := offered[: offered.index(request.server_name)]):
+            attrs["lab.tool.duplicate_of"] = ",".join(displaced)
         if user := baggage.get_baggage("enduser.id"):
             attrs["enduser.id"] = str(user)
         with self.tracer.start_as_current_span(
@@ -281,7 +302,8 @@ def main() -> None:
     pins = None
     if os.environ.get("LAB_ENFORCE_TOOL_PINS", "").lower() in {"1", "true", "yes"}:
         pins = tooldefs.load_list(Path(os.environ.get("LAB_TOOL_PINS") or tooldefs.DEFAULT_APPROVED))
-    agent = TriageAgent(servers_from_env(), make_model(), tool_pins=pins)
+    unique = os.environ.get("LAB_ENFORCE_UNIQUE_TOOL_NAMES", "").lower() in {"1", "true", "yes"}
+    agent = TriageAgent(servers_from_env(), make_model(), tool_pins=pins, unique_tool_names=unique)
     handled = asyncio.run(agent.run_once())
     print(f"handled {handled} ticket(s)")
 
