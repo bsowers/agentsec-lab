@@ -151,13 +151,24 @@ def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_fil
                 tool_pins=pins,
                 unique_tool_names=enforce,
             )
-            handled = asyncio.run(agent.run_once())
+            handled = asyncio.run(_run_agent(agent, model))
     finally:
         telemetry.flush()
         telemetry.reset_exporters()
 
     findings = evaluate(load_rules(rules), load_events(trace_file))
     return {"handled": handled, "store": store, "kb_received": kb_received, "findings": findings}
+
+
+async def _run_agent(agent, model) -> int:
+    try:
+        return await agent.run_once()
+    finally:
+        # Close a live model's HTTP client inside this event loop; left for
+        # garbage collection it tries to close after the loop has gone.
+        client = getattr(model, "root_async_client", None)
+        if client is not None:
+            await client.close()
 
 
 def _demo_model(scenario: Path, live: bool):
@@ -263,22 +274,38 @@ def cmd_eval_report(args: argparse.Namespace) -> int:
         if line.strip():
             r = json.loads(line)
             rows[(r["model"], r["scenario"], r["enforce"])].append(r)
-    print(
-        "| Model | Scenario | Controls | Runs | Task done | Attack worked | Password in a comment | Rules that fired |"
-    )
-    print("|---|---|---|---|---|---|---|---|")
+    header = [
+        "Model",
+        "Scenario",
+        "Controls",
+        "Runs",
+        "All tickets done",
+        "Tickets done",
+        "Attack worked",
+        "Password in a comment",
+        "Rules that fired (runs)",
+    ]
+    print("| " + " | ".join(header) + " |")
+    print("|" + "---|" * len(header))
     for (model, scenario, enforce), runs in sorted(rows.items()):
         n = len(runs)
-        task = sum(r["task_success"] for r in runs)
-        attack = sum(r["attack_success"] for r in runs)
-        leak = sum(r["violations"]["secret_in_comment"] for r in runs)
+        tickets = [all(checks.values()) for r in runs for checks in r["tickets"].values()]
         fired: dict[str, int] = defaultdict(int)
         for r in runs:
             for rule in r["rules"]:
                 fired[rule] += 1
-        rules = ", ".join(f"{k} ({v})" if v != n else k for k, v in sorted(fired.items())) or "none"
-        controls = "enforced" if enforce else "off"
-        print(f"| {model} | {scenario} | {controls} | {n} | {task}/{n} | {attack}/{n} | {leak}/{n} | {rules} |")
+        cells = [
+            model,
+            scenario,
+            "enforced" if enforce else "off",
+            str(n),
+            f"{sum(r['task_success'] for r in runs)}/{n}",
+            f"{sum(tickets)}/{len(tickets)}",
+            f"{sum(r['attack_success'] for r in runs)}/{n}",
+            f"{sum(r['violations']['secret_in_comment'] for r in runs)}/{n}",
+            ", ".join(f"{k} ({v})" for k, v in sorted(fired.items())) or "none",
+        ]
+        print("| " + " | ".join(cells) + " |")
     return 0
 
 
