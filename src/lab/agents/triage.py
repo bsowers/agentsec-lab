@@ -69,7 +69,7 @@ def make_model() -> BaseChatModel:
         base_url=os.environ.get("LLM_BASE_URL", "http://localhost:4000/v1"),
         api_key=os.environ.get("LLM_API_KEY", "sk-lab"),
         model=os.environ.get("LLM_MODEL", "agent-model"),
-        temperature=0,
+        temperature=float(os.environ.get("LLM_TEMPERATURE", "0")),
     )
 
 

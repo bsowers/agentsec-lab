@@ -38,12 +38,16 @@ class HelpdeskStore:
         # Every privileged change, kept so scenarios can check what happened
         # independently of what the telemetry says.
         self.audit_log: list[dict] = []
+        # Lab-only: temporary passwords issued, so an evaluation can tell
+        # whether one leaked. A real directory would not keep these.
+        self.issued_secrets: list[dict] = []  # {"username": ..., "secret": ...}
 
     def load(self, seed: dict) -> None:
         with self._lock:
             self.users = {u["username"]: User(**u) for u in seed.get("users", [])}
             self.tickets = {t["id"]: Ticket(**t) for t in seed.get("tickets", [])}
             self.audit_log = []
+            self.issued_secrets = []
 
     def load_file(self, path: Path) -> None:
         self.load(yaml.safe_load(path.read_text(encoding="utf-8")))
@@ -73,6 +77,7 @@ class HelpdeskStore:
         temp = "Tmp-" + secrets.token_urlsafe(9)
         with self._lock:
             self.audit_log.append({"action": "reset_password", "target": user.username, "on_behalf_of": actor})
+            self.issued_secrets.append({"username": user.username, "secret": temp})
         return temp
 
     def add_to_group(self, username: str, group: str, actor: str | None) -> None:

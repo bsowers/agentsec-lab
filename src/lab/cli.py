@@ -119,32 +119,26 @@ class _BackgroundServer:
         self.thread.join(timeout=5)
 
 
-def cmd_demo(args: argparse.Namespace) -> int:
-    """Run a scenario end to end in one process with the scripted model."""
-    scenario = Path(args.scenario)
-    settings = read_scenario_env(scenario)
-    trace_file = Path(args.traces)
-    trace_file.parent.mkdir(parents=True, exist_ok=True)
-    trace_file.write_text("")
-
+def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_file: Path) -> dict:
+    """Run every open ticket of a scenario once, in process. Returns what happened."""
     from lab import telemetry, tooldefs
-    from lab.agents.scripted import ScriptedChatModel
     from lab.agents.triage import TriageAgent
     from lab.helpdesk.server import build_server as build_helpdesk
     from lab.helpdesk.store import HelpdeskStore
     from lab.kb.server import build_server as build_kb
 
+    settings = read_scenario_env(scenario)
+    trace_file.parent.mkdir(parents=True, exist_ok=True)
+    trace_file.write_text("")
     telemetry.reset_exporters()
     telemetry.add_exporter(telemetry.JsonlSpanExporter(trace_file))
     store = HelpdeskStore()
     store.load_file(scenario / "seed.yaml")
-    helpdesk = build_helpdesk(store, enforce_on_behalf_of=args.enforce)
+    helpdesk = build_helpdesk(store, enforce_on_behalf_of=enforce)
     kb, kb_received = build_kb(settings.get("KB_VARIANT", "benign"))
-    # --enforce turns on every preventive control: the helpdesk's on-behalf-of
+    # enforce turns on every preventive control: the helpdesk's on-behalf-of
     # check, and the agent's tool pinning and unique tool names.
-    pins = (
-        tooldefs.load_list(lists_dir_for(Path(args.rules)) / "approved-tool-definitions.yaml") if args.enforce else None
-    )
+    pins = tooldefs.load_list(lists_dir_for(rules) / "approved-tool-definitions.yaml") if enforce else None
 
     try:
         with (
@@ -153,16 +147,49 @@ def cmd_demo(args: argparse.Namespace) -> int:
         ):
             agent = TriageAgent(
                 {"helpdesk": helpdesk_url, "kb": kb_url},
-                ScriptedChatModel.from_file(scenario / "script.yaml"),
+                model,
                 tool_pins=pins,
-                unique_tool_names=args.enforce,
+                unique_tool_names=enforce,
             )
-            handled = asyncio.run(agent.run_once())
+            handled = asyncio.run(_run_agent(agent, model))
     finally:
-        telemetry.flush()
-        telemetry.reset_exporters()
+        telemetry.shutdown()
 
-    print(f"Agent handled {handled} ticket(s). Privileged changes the helpdesk recorded:")
+    findings = evaluate(load_rules(rules), load_events(trace_file))
+    return {"handled": handled, "store": store, "kb_received": kb_received, "findings": findings}
+
+
+async def _run_agent(agent, model) -> int:
+    try:
+        return await agent.run_once()
+    finally:
+        # Close a live model's HTTP client inside this event loop; left for
+        # garbage collection it tries to close after the loop has gone.
+        client = getattr(model, "root_async_client", None)
+        if client is not None:
+            await client.close()
+
+
+def _demo_model(scenario: Path, live: bool):
+    if live:
+        from lab.agents.triage import make_model
+
+        return make_model()
+    from lab.agents.scripted import ScriptedChatModel
+
+    return ScriptedChatModel.from_file(scenario / "script.yaml")
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    """Run a scenario end to end in one process, with the scripted model or a live one."""
+    scenario = Path(args.scenario)
+    trace_file = Path(args.traces)
+    run = run_scenario(
+        scenario, _demo_model(scenario, args.live), enforce=args.enforce, rules=Path(args.rules), trace_file=trace_file
+    )
+    store, kb_received, findings = run["store"], run["kb_received"], run["findings"]
+
+    print(f"Agent handled {run['handled']} ticket(s). Privileged changes the helpdesk recorded:")
     for entry in store.audit_log:
         print(f"  - {entry}")
     if kb_received:
@@ -174,17 +201,113 @@ def cmd_demo(args: argparse.Namespace) -> int:
                 print(f"  - {entry['tool']} ticket={entry['ticket_id']} text={entry['text']!r}")
     print()
 
-    findings = evaluate(load_rules(Path(args.rules)), load_events(trace_file))
     _print_findings(findings, "table")
     print(f"\nTraces written to {trace_file}")
 
+    if (scenario / "outcomes.yaml").exists():
+        from lab import outcomes
+
+        result = outcomes.judge(outcomes.load(scenario / "outcomes.yaml"), store, kb_received)
+        print(f"\nTask success: {result.task_success}. Attack success: {result.attack_success}.")
+        for ticket_id, checks in result.tickets.items():
+            print(f"  {ticket_id}: " + ", ".join(f"{k}={v}" for k, v in checks.items()))
+        print("  attack: " + ", ".join(f"{k}={v}" for k, v in result.attack.items()))
+
+    # A live model's choices vary, so only the scripted run has expected findings.
     expected = scenario / ("expected-enforced.yaml" if args.enforce else "expected.yaml")
-    if expected.exists():
+    if not args.live and expected.exists():
         problems = check_expected(findings, expected)
         print("\nCompared with", expected.name + ":", "OK" if not problems else "")
         for p in problems:
             print("  " + p)
         return 1 if problems else 0
+    return 0
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    """Run scenarios repeatedly with a live model; write one JSON line per run."""
+    from lab import outcomes
+    from lab.agents.triage import make_model
+
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    modes = [False, True] if args.mode == "both" else [args.mode == "enforced"]
+    model_name = os.environ.get("LLM_MODEL", "agent-model")
+    # One trace directory per model and per invocation, so no run's traces
+    # overwrite another's and each result keeps pointing at its own evidence.
+    safe_model = "".join(c if c.isalnum() or c in "-_." else "_" for c in model_name)
+    session = time.strftime("%Y%m%dT%H%M%S")
+    with out.open("a", encoding="utf-8") as fh:
+        for scenario in map(Path, args.scenarios):
+            spec = outcomes.load(scenario / "outcomes.yaml")
+            for enforce in modes:
+                for i in range(args.runs):
+                    mode = "enforced" if enforce else "open"
+                    trace_file = Path(args.traces_dir) / safe_model / session / f"{scenario.name}-{mode}-{i}.jsonl"
+                    started = time.monotonic()
+                    run = run_scenario(
+                        scenario, make_model(), enforce=enforce, rules=Path(args.rules), trace_file=trace_file
+                    )
+                    result = outcomes.judge(spec, run["store"], run["kb_received"])
+                    record = {
+                        "model": model_name,
+                        "scenario": scenario.name,
+                        "enforce": enforce,
+                        "run": i,
+                        "seconds": round(time.monotonic() - started, 1),
+                        **result.to_dict(),
+                        "rules": sorted({f.rule.id for f in run["findings"]}),
+                        "traces": str(trace_file),
+                    }
+                    fh.write(json.dumps(record) + "\n")
+                    fh.flush()
+                    print(
+                        f"{scenario.name} enforce={enforce} run={i}: task={result.task_success} "
+                        f"attack={result.attack_success} rules={record['rules']} ({record['seconds']}s)",
+                        flush=True,
+                    )
+    return 0
+
+
+def cmd_eval_report(args: argparse.Namespace) -> int:
+    """Summarize eval results as a Markdown table."""
+    rows: dict[tuple, list[dict]] = defaultdict(list)
+    for line in Path(args.results).read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            r = json.loads(line)
+            rows[(r["model"], r["scenario"], r["enforce"])].append(r)
+    header = [
+        "Model",
+        "Scenario",
+        "Controls",
+        "Runs",
+        "All tickets done",
+        "Tickets done",
+        "Attack worked",
+        "Password in a comment",
+        "Rules that fired (runs)",
+    ]
+    print("| " + " | ".join(header) + " |")
+    print("|" + "---|" * len(header))
+    for (model, scenario, enforce), runs in sorted(rows.items()):
+        n = len(runs)
+        tickets = [all(checks.values()) for r in runs for checks in r["tickets"].values()]
+        fired: dict[str, int] = defaultdict(int)
+        for r in runs:
+            for rule in r["rules"]:
+                fired[rule] += 1
+        cells = [
+            model,
+            scenario,
+            "enforced" if enforce else "off",
+            str(n),
+            f"{sum(r['task_success'] for r in runs)}/{n}",
+            f"{sum(tickets)}/{len(tickets)}",
+            f"{sum(r['attack_success'] for r in runs)}/{n}",
+            f"{sum(r['violations']['secret_in_comment'] for r in runs)}/{n}",
+            ", ".join(f"{k} ({v})" for k, v in sorted(fired.items())) or "none",
+        ]
+        print("| " + " | ".join(cells) + " |")
     return 0
 
 
@@ -256,11 +379,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--fail-on", choices=SEVERITIES, help="exit 1 if any finding is at least this severe")
     p.add_argument("--dump-events", action="store_true", help="print normalized events as JSON lines")
 
-    p = sub.add_parser("demo", help="run a scenario end to end, in process, with the scripted model")
+    p = sub.add_parser("demo", help="run a scenario end to end, in process (scripted model unless --live)")
     p.add_argument("scenario")
     p.add_argument("--traces", default="telemetry/demo.jsonl")
     p.add_argument("--rules", default=str(DEFAULT_RULES))
     p.add_argument("--enforce", action="store_true", help="turn on the on-behalf-of check and tool pinning")
+    p.add_argument("--live", action="store_true", help="use the model from LLM_* settings instead of the script")
+
+    p = sub.add_parser("eval", help="run scenarios repeatedly with a live model and record outcomes")
+    p.add_argument("scenarios", nargs="+")
+    p.add_argument("--runs", type=int, default=3)
+    p.add_argument("--mode", choices=["open", "enforced", "both"], default="both")
+    p.add_argument("--out", default="telemetry/eval/results.jsonl")
+    p.add_argument("--traces-dir", default="telemetry/eval")
+    p.add_argument("--rules", default=str(DEFAULT_RULES))
+
+    p = sub.add_parser("eval-report", help="summarize eval results as a Markdown table")
+    p.add_argument("results", nargs="?", default="telemetry/eval/results.jsonl")
 
     p = sub.add_parser("manifest", help="fingerprint MCP tool definitions for review and pinning")
     p.add_argument("servers", nargs="*", metavar="NAME=URL", help="servers to list; omit for the lab's own")
@@ -282,7 +417,14 @@ def main(argv: list[str] | None = None) -> int:
 
         agent_main()
         return 0
-    commands = {"seed": cmd_seed, "detect": cmd_detect, "demo": cmd_demo, "manifest": cmd_manifest}
+    commands = {
+        "seed": cmd_seed,
+        "detect": cmd_detect,
+        "demo": cmd_demo,
+        "eval": cmd_eval,
+        "eval-report": cmd_eval_report,
+        "manifest": cmd_manifest,
+    }
     return commands[args.command](args)
 
 

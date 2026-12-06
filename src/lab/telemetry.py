@@ -76,6 +76,18 @@ def flush() -> None:
         provider.force_flush()
 
 
+def shutdown() -> None:
+    """Flush and shut down every provider, and forget them and any extra exporters.
+
+    For in-process runs that build fresh servers and agents each time, so
+    providers (and OTLP export threads) don't pile up across runs.
+    """
+    for provider in _providers:
+        provider.shutdown()
+    _providers.clear()
+    _extra_exporters.clear()
+
+
 def _otlp_value(value: object) -> dict:
     if isinstance(value, bool):
         return {"boolValue": value}

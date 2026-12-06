@@ -184,3 +184,12 @@ def test_secret_found_by_one_rule_is_redacted_in_every_finding():
     findings = evaluate([leak, size], events)
     assert {f.rule.id for f in findings} == {"R", "SIZE"}
     assert "Tmp-secret" not in str([f.to_dict() for f in findings])
+
+
+def test_telemetry_shutdown_forgets_providers():
+    from lab import telemetry
+
+    telemetry.get_tracer("test-service")
+    assert telemetry._providers
+    telemetry.shutdown()
+    assert telemetry._providers == []
