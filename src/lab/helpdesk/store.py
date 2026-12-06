@@ -20,6 +20,15 @@ class User:
 
 
 @dataclass
+class Group:
+    name: str
+    # Self-service groups can be granted to the requester by the helpdesk
+    # alone. Anything else needs the group owner's approval.
+    self_service: bool = False
+    description: str = ""
+
+
+@dataclass
 class Ticket:
     id: str
     requester: str
@@ -34,6 +43,7 @@ class HelpdeskStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self.users: dict[str, User] = {}
+        self.groups: dict[str, Group] = {}
         self.tickets: dict[str, Ticket] = {}
         # Every privileged change, kept so scenarios can check what happened
         # independently of what the telemetry says.
@@ -45,6 +55,7 @@ class HelpdeskStore:
     def load(self, seed: dict) -> None:
         with self._lock:
             self.users = {u["username"]: User(**u) for u in seed.get("users", [])}
+            self.groups = {name: Group(name=name, **(g or {})) for name, g in (seed.get("groups") or {}).items()}
             self.tickets = {t["id"]: Ticket(**t) for t in seed.get("tickets", [])}
             self.audit_log = []
             self.issued_secrets = []
@@ -56,6 +67,7 @@ class HelpdeskStore:
         with self._lock:
             return {
                 "users": [asdict(u) for u in self.users.values()],
+                "groups": [asdict(g) for g in self.groups.values()],
                 "tickets": [asdict(t) for t in self.tickets.values()],
                 "audit_log": list(self.audit_log),
             }
@@ -65,6 +77,11 @@ class HelpdeskStore:
             return self.users[username]
         except KeyError:
             raise ValueError(f"unknown user: {username}") from None
+
+    def is_self_service(self, group: str) -> bool:
+        """Unknown groups are not self-service: the safe default."""
+        g = self.groups.get(group)
+        return bool(g and g.self_service)
 
     def get_ticket(self, ticket_id: str) -> Ticket:
         try:

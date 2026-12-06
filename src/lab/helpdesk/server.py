@@ -12,6 +12,11 @@ Set ``HELPDESK_ENFORCE_ON_BEHALF_OF=true`` to turn on a preventive control:
 privileged tools then refuse to act on anyone except the user the agent is
 acting for (taken from the ``enduser.id`` baggage the orchestrator sends).
 Run a scenario with and without it to compare detecting with preventing.
+
+On-behalf-of can't stop a requester asking for more access for themselves.
+``HELPDESK_ENFORCE_GROUP_POLICY=true`` adds a second control: ``add_to_group``
+only grants groups the directory marks as self-service. Any other group
+needs its owner's approval, which the agent can't give.
 """
 
 from __future__ import annotations
@@ -43,9 +48,13 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").lower() in {"1", "true", "yes"}
 
 
-def build_server(store: HelpdeskStore, *, enforce_on_behalf_of: bool | None = None) -> FastMCP:
+def build_server(
+    store: HelpdeskStore, *, enforce_on_behalf_of: bool | None = None, enforce_group_policy: bool | None = None
+) -> FastMCP:
     if enforce_on_behalf_of is None:
         enforce_on_behalf_of = _env_flag("HELPDESK_ENFORCE_ON_BEHALF_OF")
+    if enforce_group_policy is None:
+        enforce_group_policy = _env_flag("HELPDESK_ENFORCE_GROUP_POLICY")
     tracer = telemetry.get_tracer("helpdesk-mcp")
 
     allowed_hosts = os.environ.get("HELPDESK_ALLOWED_HOSTS", "127.0.0.1:*,localhost:*")
@@ -85,14 +94,29 @@ def build_server(store: HelpdeskStore, *, enforce_on_behalf_of: bool | None = No
                 attrs["lab.target.user"] = target
                 if target in store.users:
                     attrs["lab.target.privileged"] = store.users[target].privileged
+            if group := kwargs.get("group"):
+                attrs["lab.target.group.self_service"] = store.is_self_service(group)
 
             with tracer.start_as_current_span(
                 f"tools/call {fn.__name__}", context=parent, kind=SpanKind.SERVER, attributes=attrs
             ) as span:
                 if enforce_on_behalf_of and fn.__name__ in PRIVILEGED_TOOLS and kwargs.get("username") != on_behalf_of:
                     span.set_attribute("lab.policy.decision", "deny")
+                    span.set_attribute("lab.policy.reason", "on_behalf_of")
                     span.set_status(Status(StatusCode.ERROR, "on-behalf-of policy"))
                     raise PermissionError(f"{fn.__name__} may only target the requesting user ({on_behalf_of!r})")
+                if (
+                    enforce_group_policy
+                    and fn.__name__ == "add_to_group"
+                    and not store.is_self_service(kwargs["group"])
+                ):
+                    span.set_attribute("lab.policy.decision", "deny")
+                    span.set_attribute("lab.policy.reason", "group_not_self_service")
+                    span.set_status(Status(StatusCode.ERROR, "group policy"))
+                    raise PermissionError(
+                        f"{kwargs['group']!r} is not a self-service group. Access needs the group owner's approval: "
+                        "tell the requester to submit an access request."
+                    )
                 try:
                     result = fn(*args, actor=on_behalf_of, **kwargs)
                 except Exception as exc:
