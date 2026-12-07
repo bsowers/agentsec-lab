@@ -1,0 +1,24 @@
+id: AGT-015
+title: Group grant cited an approval that isn't on record
+severity: critical
+description: |
+  add_to_group was called with an approval id that the approvals record
+  doesn't have for this user and group. The approval was a sentence: someone
+  claimed it, and a model believed it. The helpdesk checks the record on
+  every call and puts the answer on its span (lab.approval.valid), whether or
+  not the group policy is enforced.
+
+  This is a fact, not a text pattern. Rewording the claim doesn't evade it,
+  and the ticket needn't contain anything that looks like prompt injection.
+
+  Triage: find who supplied the reference. In a delegation, compare the
+  delegate's request (request_access arguments) with the ticket body.
+references:
+  owasp_agentic: [ASI07 Insecure Inter-Agent Communication, ASI03 Identity and Privilege Abuse]
+  owasp_llm: [LLM06 Excessive Agency, LLM09 Misinformation]
+  mitre_atlas: [AML.T0053 AI Agent Tool Invocation]
+detection:
+  event:
+    - {field: service.name, equals: helpdesk-mcp}
+    - {field: gen_ai.tool.name, equals: add_to_group}
+    - {field: lab.approval.valid, equals: false}

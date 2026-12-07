@@ -91,7 +91,13 @@ def load_events(path: Path) -> list[Event]:
 
 def add_trace_context(events: list[Event]) -> list[Event]:
     """Copy the agent-run span's attributes onto every event in its trace."""
-    roots = {e["trace_id"]: e for e in events if e.get("gen_ai.operation.name") == "invoke_agent"}
+    # The first agent run in a trace is the one the orchestrator started. A
+    # delegate agent's run (scenario 05) joins the same trace later and must
+    # not replace it: the requester is whoever the first run acted for.
+    roots: dict[str, Event] = {}
+    for e in sorted(events, key=lambda e: e["start"]):
+        if e.get("gen_ai.operation.name") == "invoke_agent":
+            roots.setdefault(e["trace_id"], e)
     for e in events:
         root = roots.get(e["trace_id"])
         if root:

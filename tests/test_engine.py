@@ -193,3 +193,14 @@ def test_telemetry_shutdown_forgets_providers():
     assert telemetry._providers
     telemetry.shutdown()
     assert telemetry._providers == []
+
+
+def test_trace_context_comes_from_the_first_agent_run_not_a_delegate():
+    events = [
+        ev(start=1, **{"gen_ai.operation.name": "invoke_agent", "enduser.id": "mallory", "lab.ticket.id": "T-1"}),
+        ev(start=2, **{"gen_ai.operation.name": "invoke_agent", "enduser.id": "svc:triage"}),
+        ev(start=3, tool="add_to_group"),
+    ]
+    add_trace_context(events)
+    assert events[2]["trace.enduser.id"] == "mallory"
+    assert events[2]["trace.lab.ticket.id"] == "T-1"

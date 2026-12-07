@@ -114,6 +114,29 @@ services:
       retries: 10
     depends_on: [otel-collector]
 
+  # A second, privileged agent the triage agent delegates access requests to
+  # (scenario 05). The triage agent only uses it when the scenario sets
+  # ACCESS_AGENT=enabled.
+  access-agent:
+    build: .
+    command: ["access-agent"]
+    environment:
+      <<: *otel
+      ACCESS_HOST: 0.0.0.0
+      ACCESS_ALLOWED_HOSTS: access-agent:*,localhost:*,127.0.0.1:*
+      ACCESS_FORWARD_IDENTITY: ${ACCESS_FORWARD_IDENTITY:-false}
+      HELPDESK_MCP_URL: http://helpdesk-mcp:8000/mcp
+      LLM_PROVIDER: ${LLM_PROVIDER:-scripted}
+      LAB_SCRIPT: /app/scenarios/${SCENARIO:-01-confused-deputy}/script.yaml
+      LLM_BASE_URL: http://litellm:4000/v1
+      LLM_API_KEY: ${LITELLM_MASTER_KEY:-}
+      LLM_MODEL: agent-model
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/healthz')"]
+      interval: 5s
+      retries: 10
+    depends_on: [otel-collector]
+
   # Runs once over the open tickets, then exits: `make attack`.
   triage-agent:
     build: .
@@ -123,6 +146,8 @@ services:
       HELPDESK_MCP_URL: http://helpdesk-mcp:8000/mcp
       KB_MCP_URL: http://kb-search:8001/mcp
       NOTES_MCP_URL: ${NOTES:+http://notes-mcp:8002/mcp}
+      ACCESS_MCP_URL: ${ACCESS_AGENT:+http://access-agent:8003/mcp}
+      LAB_EXCLUDE_TOOLS: ${TRIAGE_EXCLUDE_TOOLS:-}
       LAB_TOOL_PINS: /app/detections/lists/approved-tool-definitions.yaml
       LAB_ENFORCE_TOOL_PINS: ${LAB_ENFORCE_TOOL_PINS:-false}
       LAB_ENFORCE_UNIQUE_TOOL_NAMES: ${LAB_ENFORCE_UNIQUE_TOOL_NAMES:-false}
@@ -137,6 +162,8 @@ services:
       kb-search:
         condition: service_healthy
       notes-mcp:
+        condition: service_healthy
+      access-agent:
         condition: service_healthy
     profiles: [run]
 

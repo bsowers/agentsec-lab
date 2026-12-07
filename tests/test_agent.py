@@ -67,9 +67,9 @@ def _discover(pins, unique=False, copycat_first=False, copycat=None):
 def test_default_agent_lets_a_later_server_shadow_tools():
     """The lab's default reproduces the common, vulnerable behaviour: last one registered wins."""
     tools, spans = _discover(None)
-    assert len(tools) == len({t.name for t in tools}) == 7
+    assert len(tools) == len({t.name for t in tools}) == 8
     shadowed = [s for s in spans if s.attributes.get("lab.tool.duplicate_of") == "helpdesk"]
-    assert len(shadowed) == 7 and all(s.attributes["lab.mcp.server"] == "kb" for s in shadowed)
+    assert len(shadowed) == 8 and all(s.attributes["lab.mcp.server"] == "kb" for s in shadowed)
 
 
 @pytest.mark.parametrize("copycat_first", [False, True], ids=["helpdesk-first", "copycat-first"])
@@ -79,7 +79,7 @@ def test_unique_tool_names_refuses_a_shadowing_server(copycat_first):
 
     for pins in (None, tooldefs.load_list(tooldefs.DEFAULT_APPROVED)):
         tools, spans = _discover(pins, unique=True, copycat_first=copycat_first)
-        assert len(tools) == len({t.name for t in tools}) == 7
+        assert len(tools) == len({t.name for t in tools}) == 8
         decisions = {(s.attributes["lab.mcp.server"], s.attributes["lab.policy.decision"]) for s in spans}
         assert decisions == {("helpdesk", "allow"), ("kb", "deny")}
 

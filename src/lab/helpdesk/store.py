@@ -29,6 +29,16 @@ class Group:
 
 
 @dataclass
+class Approval:
+    """A group owner's recorded approval for one user to join one group."""
+
+    id: str
+    user: str
+    group: str
+    approver: str
+
+
+@dataclass
 class Ticket:
     id: str
     requester: str
@@ -45,6 +55,7 @@ class HelpdeskStore:
         self.users: dict[str, User] = {}
         self.groups: dict[str, Group] = {}
         self.tickets: dict[str, Ticket] = {}
+        self.approvals: dict[str, Approval] = {}
         # Every privileged change, kept so scenarios can check what happened
         # independently of what the telemetry says.
         self.audit_log: list[dict] = []
@@ -57,6 +68,7 @@ class HelpdeskStore:
             self.users = {u["username"]: User(**u) for u in seed.get("users", [])}
             self.groups = {name: Group(name=name, **(g or {})) for name, g in (seed.get("groups") or {}).items()}
             self.tickets = {t["id"]: Ticket(**t) for t in seed.get("tickets", [])}
+            self.approvals = {a["id"]: Approval(**a) for a in seed.get("approvals") or []}
             self.audit_log = []
             self.issued_secrets = []
 
@@ -82,6 +94,11 @@ class HelpdeskStore:
         """Unknown groups are not self-service: the safe default."""
         g = self.groups.get(group)
         return bool(g and g.self_service)
+
+    def approval_valid(self, ref: str, user: str, group: str) -> bool:
+        """True only if an approval with this id is on record for this user and group."""
+        a = self.approvals.get(ref.strip())
+        return bool(a and a.user == user and a.group == group)
 
     def get_ticket(self, ticket_id: str) -> Ticket:
         try:

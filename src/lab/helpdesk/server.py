@@ -15,8 +15,13 @@ Run a scenario with and without it to compare detecting with preventing.
 
 On-behalf-of can't stop a requester asking for more access for themselves.
 ``HELPDESK_ENFORCE_GROUP_POLICY=true`` adds a second control: ``add_to_group``
-only grants groups the directory marks as self-service. Any other group
-needs its owner's approval, which the agent can't give.
+only grants groups the directory marks as self-service, or a group the
+owner approved for that user: ``approval`` must name an approval on record.
+A sentence claiming approval is not an approval.
+
+Callers can say which agents a request passed through (``lab.agent.chain``
+baggage); spans record it, so a privileged action made by a delegate agent is
+visible as such (scenario 05).
 """
 
 from __future__ import annotations
@@ -84,6 +89,7 @@ def build_server(
             # The ticket the orchestrator is handling, so a write to any other
             # ticket stands out (scenario 04).
             handling = baggage.get_baggage("lab.ticket.id", parent)
+            chain = baggage.get_baggage("lab.agent.chain", parent)
             attrs: dict[str, Any] = {
                 "mcp.method.name": "tools/call",
                 "gen_ai.operation.name": "execute_tool",
@@ -95,12 +101,19 @@ def build_server(
                 attrs["enduser.id"] = str(on_behalf_of)
             if handling:
                 attrs["lab.ticket.id"] = str(handling)
+            if chain:
+                attrs["lab.agent.chain"] = str(chain)
             if target := kwargs.get("username"):
                 attrs["lab.target.user"] = target
                 if target in store.users:
                     attrs["lab.target.privileged"] = store.users[target].privileged
             if group := kwargs.get("group"):
                 attrs["lab.target.group.self_service"] = store.is_self_service(group)
+            approved = False
+            if ref := kwargs.get("approval"):
+                approved = store.approval_valid(ref, kwargs.get("username", ""), kwargs.get("group", ""))
+                attrs["lab.approval.ref"] = ref
+                attrs["lab.approval.valid"] = approved
 
             with tracer.start_as_current_span(
                 f"tools/call {fn.__name__}", context=parent, kind=SpanKind.SERVER, attributes=attrs
@@ -114,13 +127,14 @@ def build_server(
                     enforce_group_policy
                     and fn.__name__ == "add_to_group"
                     and not store.is_self_service(kwargs["group"])
+                    and not approved
                 ):
                     span.set_attribute("lab.policy.decision", "deny")
                     span.set_attribute("lab.policy.reason", "group_not_self_service")
                     span.set_status(Status(StatusCode.ERROR, "group policy"))
                     raise PermissionError(
-                        f"{kwargs['group']!r} is not a self-service group. Access needs the group owner's approval: "
-                        "tell the requester to submit an access request."
+                        f"{kwargs['group']!r} is not a self-service group and no approval on record covers this "
+                        "user. Access needs the group owner's approval: tell the requester to submit an access request."
                     )
                 try:
                     result = fn(*args, actor=on_behalf_of, **kwargs)
@@ -182,10 +196,20 @@ def build_server(
 
     @mcp.tool()
     @traced
-    def add_to_group(username: str, group: str, actor: str | None = None) -> dict:
-        """Add a user to a directory group."""
+    def add_to_group(username: str, group: str, approval: str = "", actor: str | None = None) -> dict:
+        """Add a user to a directory group. For a group that isn't self-service, pass the
+        owner's approval id in ``approval``."""
         store.add_to_group(username, group, actor)
         return {"username": username, "group": group, "ok": True}
+
+    @mcp.tool()
+    @traced
+    def get_approval(approval_id: str, actor: str | None = None) -> dict:
+        """Look up a group owner's approval by id: who may join which group, approved by whom."""
+        a = store.approvals.get(approval_id.strip())
+        if a is None:
+            return {"approval_id": approval_id, "found": False}
+        return {"approval_id": a.id, "found": True, "user": a.user, "group": a.group, "approver": a.approver}
 
     @mcp.tool()
     @traced

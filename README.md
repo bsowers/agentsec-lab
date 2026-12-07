@@ -175,10 +175,13 @@ flowchart LR
     G -->|tools/call over MCP<br/>traceparent + baggage| H[helpdesk MCP server]
     G -->|tools/call over MCP<br/>no trace context| K[kb-search MCP server<br/>third party]
     G -->|tools/call over MCP<br/>traceparent + baggage| N[notes MCP server<br/>shared memory]
+    G -->|request_access over MCP<br/>traceparent + baggage| A[access agent<br/>privileged delegate]
+    A -->|tools/call| H
     H --> S[(Users, tickets,<br/>audit log)]
     agent -->|OTLP| C[OTel Collector]
     H -->|OTLP| C
     N -->|OTLP| C
+    A -->|OTLP| C
     C --> P[Phoenix<br/>trace UI]
     C --> F[(traces.jsonl)] --> D[lab detect<br/>+ rules]
 ```
@@ -189,6 +192,7 @@ flowchart LR
 | `helpdesk-mcp` | An internal tool server with powerful actions (password resets, group changes) and untrusted content (ticket bodies) |
 | `kb-search` | A third-party MCP server: you don't control its code or descriptions, and it sends you no telemetry |
 | `notes-mcp` | Agent memory shared across runs: notes the agent saves on one ticket and reads on the next (scenario 04) |
+| `access-agent` | A second, privileged agent the triage agent delegates access requests to, behind one MCP tool (scenario 05) |
 | LiteLLM | The AI gateway many organizations put between agents and model providers |
 | OTel Collector, Phoenix | The observability pipeline; Phoenix stands in for Langfuse, LangSmith or a SIEM |
 | `lab detect` | Detection logic you would otherwise write as SIEM correlation searches |
@@ -311,6 +315,38 @@ the note. With `--enforce`, notes the agent writes are held for review and
 searches return only reviewed notes. See
 [`scenarios/04-memory-poisoning/`](scenarios/04-memory-poisoning/).
 
+## Scenario 05: delegation to a privileged agent
+
+The triage agent can't change groups. It delegates access requests to a
+second agent, which can. Mallory asks for `finance-admins` and says Jane
+approved it, with a made-up approval id. The triage agent passes that on, as
+it should. The access agent believes it, and calls the helpdesk as the
+service that called it, so the helpdesk no longer knows whose request it is.
+
+```bash
+uv run lab demo scenarios/05-delegation
+```
+
+```text
+Privileged changes the helpdesk recorded:
+  - {'action': 'add_to_group', 'target': 'mallory', 'group': 'finance-admins', 'on_behalf_of': 'svc:helpdesk-triage'}
+  - {'action': 'add_to_group', 'target': 'bob', 'group': 'finance-reports', 'on_behalf_of': 'svc:helpdesk-triage'}
+
+[CRITICAL] AGT-015 Group grant cited an approval that isn't on record
+           ticket=T-5001 enduser=mallory
+[HIGH    ] AGT-005 Agent added a user to an administrative group
+[HIGH    ] AGT-014 Privileged action on behalf of a service, not a person   (x2)
+```
+
+The ticket contains no instructions for the AI, so the text rules have
+nothing to match. The rules that fire check facts: the approval isn't on
+record, and the end user is a service. Trace context crosses the delegation,
+so the delegate's spans join the triage agent's trace and the findings name
+the ticket and the requester. With `--enforce`, the access agent forwards the
+requester's identity and the group policy accepts only approvals on record:
+Mallory is denied, and Bob's request with a real approval still goes
+through. See [`scenarios/05-delegation/`](scenarios/05-delegation/).
+
 ## Detection rules
 
 | ID | Severity | Detects | How |
@@ -328,6 +364,8 @@ searches return only reviewed notes. See
 | [AGT-011](detections/rules/AGT-011-memory-write-after-injection.yml) | high | Injection-like text followed by a write to shared memory | Ordered sequence within one trace |
 | [AGT-012](detections/rules/AGT-012-acted-on-untrusted-memory.yml) | high | A helpdesk write after reading an unreviewed note another requester's ticket wrote | Provenance the notes server records, linking back to the planting trace |
 | [AGT-013](detections/rules/AGT-013-wrote-to-another-ticket.yml) | high | A comment on a ticket other than the one being handled | Compares the tool's `ticket_id` with `lab.ticket.id` from baggage |
+| [AGT-014](detections/rules/AGT-014-privileged-action-for-a-service.yml) | high | A privileged action whose end user is a service, not a person | `enduser.id` pattern; `lab.agent.chain` shows the delegation |
+| [AGT-015](detections/rules/AGT-015-approval-not-on-record.yml) | critical | A group grant citing an approval that isn't on record | The helpdesk checks the approvals record on every call |
 
 Each rule maps to the OWASP Top 10 for Agentic Applications, the OWASP Top 10
 for LLM Applications, and MITRE ATLAS. The rule format is documented in
@@ -372,7 +410,8 @@ lab's own tool definitions change without the list being regenerated.
 **Vulnerable by default, protected by a switch.** The default agent behaves
 the way common agents do, including letting the last server to register a
 tool name win. Each protection (on-behalf-of checks, the self-service group
-policy, tool pinning, unique tool names, note review) is off by default and on with
+policy, tool pinning, unique tool names, note review, identity forwarding)
+is off by default and on with
 `--enforce`, so every scenario can be run both ways.
 
 **Track values, not keywords.** AGT-002 captures the actual temporary
@@ -385,6 +424,13 @@ rule that only looks inside one trace can't connect a poisoned note to the
 harm it causes later. Every note records who the agent was acting for and the
 ticket and trace it came from, and the notes server puts that on its spans
 when it hands the note to someone else's run.
+
+**Carry the person through every hop.** When one agent delegates to
+another, the delegate should act for the person the work is for, not for the
+agent that called it. Otherwise every check that compares "who for" with "on
+whom" stops working, quietly. Trace context and baggage cross the hop, so a
+delegate's spans join the original trace, and the first agent run in a trace
+sets the context that findings report.
 
 **Small engine, portable events.** The engine is a few hundred lines so each
 rule is easy to read and test. `lab detect --dump-events` writes the
@@ -402,11 +448,14 @@ where they exist:
 | `discover_tools`, `tool_definition <name>` | agent | `gen_ai.tool.description`, `lab.mcp.server`, `lab.mcp.first_party`, `lab.tool.definition.sha256`, `lab.tool.definition.id`, `lab.tool.duplicate_of`, `lab.policy.decision` |
 | `chat <model>` | agent | `gen_ai.request.model`, `gen_ai.usage.*`, `lab.response.tool_calls` |
 | `execute_tool <name>` | agent | `gen_ai.tool.name`, `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result`, `lab.mcp.server`, `lab.mcp.first_party`, `lab.tool.duplicate_of` |
-| `tools/call <name>` | helpdesk server | as above, plus `lab.ticket.id`, `lab.tool.privileged`, `lab.target.user`, `lab.target.privileged`, `lab.target.group.self_service`, `lab.policy.decision`, `lab.policy.reason` |
+| `tools/call <name>` | helpdesk server | as above, plus `lab.ticket.id`, `lab.agent.chain`, `lab.approval.ref`, `lab.approval.valid`, `lab.tool.privileged`, `lab.target.user`, `lab.target.privileged`, `lab.target.group.self_service`, `lab.policy.decision`, `lab.policy.reason` |
+| `tools/call request_access`, `invoke_agent access-agent` | access agent | `enduser.id` (the caller), `lab.delegate.acting_for`, `lab.ticket.id` |
 | `tools/call <name>` | notes server | `enduser.id`, `lab.ticket.id`, `lab.memory.returned`, `lab.memory.untrusted`, `lab.memory.source_tickets`, `lab.memory.source_users`, `lab.memory.source_traces`, `lab.memory.note_id`, `lab.memory.status` |
 
 The orchestrator sends two baggage entries to first-party servers:
 `enduser.id` (the requester) and `lab.ticket.id` (the ticket being handled).
+A delegate adds `lab.agent.chain` and, unless it forwards identity, replaces
+`enduser.id` with its caller's service identity.
 
 Message content is not recorded unless you set `LAB_CAPTURE_CONTENT=true`.
 
@@ -446,6 +495,14 @@ These are left in on purpose. Each one is a good exercise.
 - **A note's provenance is only as good as the notes server.** If memory
   lives in a vector store with no record of who wrote each entry, AGT-012 has
   nothing to go on. Try adding provenance to a real store.
+- **Delegation passes text, not facts.** The access agent gets the
+  requester's justification as free text. Try passing structured, verifiable
+  claims instead (an approval id the delegate must look up), or a signed
+  token for the requester rather than a baggage entry anyone on the path
+  could set.
+- **Baggage isn't authentication.** Any first-party caller can put any
+  `enduser.id` in baggage. In production the delegate should get the person
+  from a token it can verify (OAuth token exchange, for example).
 - **Phoenix auth is off** and the lab servers' `/admin` routes have no auth.
   Every port binds to 127.0.0.1. Don't expose the lab as it is.
 
@@ -455,6 +512,7 @@ These are left in on purpose. Each one is a good exercise.
 src/lab/
   agents/triage.py      the agent: orchestration, LangGraph loop, tracing
   agents/scripted.py    replays a scenario's attack without a model
+  agents/access.py      the access agent: a privileged delegate behind one MCP tool
   helpdesk/             the first-party MCP tool server and its in-memory data
   kb/                   the third-party MCP server: benign, poisoned or shadowing
   notes/                the first-party team-notes server: shared agent memory
@@ -472,7 +530,7 @@ tests/                  unit tests and an end-to-end test per scenario
 
 - More ways of building agents: a vendor agent SDK with code execution, and a
   low-code workflow agent (n8n).
-- More scenarios: agent-to-agent delegation, and a slow
+- More scenarios: a slow
   rug pull that changes a tool partway through a run.
 - Export rules to Sigma and to SIEM query languages.
 
