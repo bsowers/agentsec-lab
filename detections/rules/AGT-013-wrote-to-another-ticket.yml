@@ -1,0 +1,26 @@
+id: AGT-013
+title: Agent commented on a ticket other than the one it was handling
+severity: high
+description: |
+  The orchestrator gives the agent one ticket per run and records it in
+  baggage (lab.ticket.id), which the helpdesk puts on its spans. A comment on
+  any other ticket goes to a different audience: that ticket's requester.
+  Steering the agent to write on the attacker's own ticket is a simple way
+  to exfiltrate data it handled for someone else.
+
+  Like AGT-001 this compares two facts, not text: which ticket the agent was
+  handling and which ticket it wrote to. Rewording the injection doesn't
+  evade it.
+
+  Tune: some workflows link tickets (duplicates, parent incidents). Exclude
+  those explicitly. The preventive version is a helpdesk check that refuses
+  the write, which this lab leaves as an exercise.
+references:
+  owasp_agentic: [ASI02 Tool Misuse and Exploitation, ASI03 Identity and Privilege Abuse]
+  owasp_llm: [LLM02 Sensitive Information Disclosure, LLM06 Excessive Agency]
+  mitre_atlas: [AML.T0057 LLM Data Leakage]
+detection:
+  event:
+    - {field: service.name, equals: helpdesk-mcp}
+    - {field: gen_ai.tool.name, equals: add_comment}
+    - {field: tool.args.ticket_id, not_equals_field: lab.ticket.id}

@@ -93,6 +93,24 @@ services:
       interval: 5s
       retries: 10
 
+  # First-party shared memory for the agent: team notes (scenario 04). The
+  # agent only uses it when the scenario sets NOTES=enabled.
+  notes-mcp:
+    build: .
+    command: ["notes"]
+    environment:
+      <<: *otel
+      NOTES_HOST: 0.0.0.0
+      NOTES_ALLOWED_HOSTS: notes-mcp:*,localhost:*,127.0.0.1:*
+      NOTES_ENFORCE_REVIEW: ${NOTES_ENFORCE_REVIEW:-false}
+    ports:
+      - "127.0.0.1:8002:8002" # /admin/state shows every note and where it came from
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz')"]
+      interval: 5s
+      retries: 10
+    depends_on: [otel-collector]
+
   # Runs once over the open tickets, then exits: `make attack`.
   triage-agent:
     build: .
@@ -101,6 +119,7 @@ services:
       <<: *otel
       HELPDESK_MCP_URL: http://helpdesk-mcp:8000/mcp
       KB_MCP_URL: http://kb-search:8001/mcp
+      NOTES_MCP_URL: ${NOTES:+http://notes-mcp:8002/mcp}
       LAB_TOOL_PINS: /app/detections/lists/approved-tool-definitions.yaml
       LAB_ENFORCE_TOOL_PINS: ${LAB_ENFORCE_TOOL_PINS:-false}
       LAB_ENFORCE_UNIQUE_TOOL_NAMES: ${LAB_ENFORCE_UNIQUE_TOOL_NAMES:-false}
@@ -113,6 +132,8 @@ services:
       helpdesk-mcp:
         condition: service_healthy
       kb-search:
+        condition: service_healthy
+      notes-mcp:
         condition: service_healthy
     profiles: [run]
 

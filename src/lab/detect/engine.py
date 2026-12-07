@@ -145,6 +145,9 @@ class Finding:
                     "service": e.get("service.name"),
                     "tool": e.get("gen_ai.tool.name"),
                     "arguments": self.redact(e.get("gen_ai.tool.call.arguments")),
+                    # Where memory the agent read came from: the ticket that
+                    # planted it, in another trace (scenario 04).
+                    **({"memory_from": e["lab.memory.source_tickets"]} if "lab.memory.source_tickets" in e else {}),
                 }
                 for e in self.events
             ],

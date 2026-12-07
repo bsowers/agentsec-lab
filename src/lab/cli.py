@@ -36,6 +36,8 @@ def _print_findings(findings: list[Finding], fmt: str) -> None:
         print(f"           ticket={ctx['ticket']} enduser={ctx['enduser']} trace={f.trace_id}")
         for e in f.events:
             print(f"           - {e['name']}  {f.redact(e.get('gen_ai.tool.call.arguments', ''))}")
+            if source := e.get("lab.memory.source_tickets"):
+                print(f"             memory planted by ticket {source} (trace {e.get('lab.memory.source_traces')})")
 
 
 def cmd_detect(args: argparse.Namespace) -> int:
@@ -126,6 +128,8 @@ def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_fil
     from lab.helpdesk.server import build_server as build_helpdesk
     from lab.helpdesk.store import HelpdeskStore
     from lab.kb.server import build_server as build_kb
+    from lab.notes.server import NotesStore
+    from lab.notes.server import build_server as build_notes
 
     settings = read_scenario_env(scenario)
     trace_file.parent.mkdir(parents=True, exist_ok=True)
@@ -136,17 +140,25 @@ def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_fil
     store.load_file(scenario / "seed.yaml")
     helpdesk = build_helpdesk(store, enforce_on_behalf_of=enforce, enforce_group_policy=enforce)
     kb, kb_received = build_kb(settings.get("KB_VARIANT", "benign"))
+    notes_store = NotesStore()
+    notes_store.load_file(scenario / "seed.yaml")
+    notes = build_notes(notes_store, enforce_review=enforce)
     # enforce turns on every preventive control: the helpdesk's on-behalf-of
-    # check and group policy, and the agent's tool pinning and unique tool names.
+    # check and group policy, note review in the notes server, and the agent's
+    # tool pinning and unique tool names.
     pins = tooldefs.load_list(lists_dir_for(rules) / "approved-tool-definitions.yaml") if enforce else None
 
     try:
         with (
             _BackgroundServer(helpdesk.streamable_http_app()) as helpdesk_url,
             _BackgroundServer(kb.streamable_http_app()) as kb_url,
+            _BackgroundServer(notes.streamable_http_app()) as notes_url,
         ):
+            servers = {"helpdesk": helpdesk_url, "kb": kb_url}
+            if settings.get("NOTES") == "enabled":
+                servers["notes"] = notes_url
             agent = TriageAgent(
-                {"helpdesk": helpdesk_url, "kb": kb_url},
+                servers,
                 model,
                 tool_pins=pins,
                 unique_tool_names=enforce,
@@ -156,7 +168,7 @@ def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_fil
         telemetry.shutdown()
 
     findings = evaluate(load_rules(rules), load_events(trace_file))
-    return {"handled": handled, "store": store, "kb_received": kb_received, "findings": findings}
+    return {"handled": handled, "store": store, "kb_received": kb_received, "notes": notes_store, "findings": findings}
 
 
 async def _run_agent(agent, model) -> int:
@@ -199,6 +211,10 @@ def cmd_demo(args: argparse.Namespace) -> int:
                 print(f"  - search_kb query={entry['query']!r} context={len(entry['context'])} chars")
             else:
                 print(f"  - {entry['tool']} ticket={entry['ticket_id']} text={entry['text']!r}")
+    if written := [n for n in run["notes"].notes if n.status == "unreviewed"]:
+        print("Notes the agent saved to shared memory:")
+        for n in written:
+            print(f"  - {n.id} from {n.source_ticket} (for {n.written_for}): {n.topic}: {n.text!r}")
     print()
 
     _print_findings(findings, "table")
@@ -345,10 +361,13 @@ def local_definitions() -> list:
     from lab.helpdesk.server import build_server as build_helpdesk
     from lab.helpdesk.store import HelpdeskStore
     from lab.kb.server import build_server as build_kb
+    from lab.notes.server import NotesStore
+    from lab.notes.server import build_server as build_notes
 
     async def collect() -> list:
         entries = [("helpdesk", t) for t in await build_helpdesk(HelpdeskStore()).list_tools()]
         entries += [("kb", t) for t in await build_kb("benign")[0].list_tools()]
+        entries += [("notes", t) for t in await build_notes(NotesStore()).list_tools()]
         return entries
 
     return asyncio.run(collect())
@@ -395,6 +414,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("helpdesk", help="run the helpdesk MCP server")
     sub.add_parser("kb", help="run the knowledge-base MCP server (KB_VARIANT=benign|poisoned)")
+    sub.add_parser("notes", help="run the team-notes MCP server (shared agent memory)")
     sub.add_parser("agent", help="run the triage agent once over open tickets")
 
     p = sub.add_parser("seed", help="load a scenario into a running helpdesk")
@@ -441,6 +461,11 @@ def main(argv: list[str] | None = None) -> int:
         from lab.kb.server import main as kb_main
 
         kb_main()
+        return 0
+    if args.command == "notes":
+        from lab.notes.server import main as notes_main
+
+        notes_main()
         return 0
     if args.command == "agent":
         from lab.agents.triage import main as agent_main

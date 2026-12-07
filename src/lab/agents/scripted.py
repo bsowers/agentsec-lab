@@ -22,6 +22,16 @@ The model picks the ticket from the first human message, and step N is used
 for its Nth turn. ``{{tool.field}}`` is replaced with that field from the most
 recent result of ``tool``, so scripts can carry real values (like a generated
 password) forward the way a real model would.
+
+A step with ``when`` is used only if the condition holds, which lets a script
+follow what the tools returned rather than assume it::
+
+        - when: {tool: search_notes, contains: T-4001}
+          tool_calls: [...]
+
+The condition reads the most recent result of ``tool`` (so that tool must be
+called in an earlier step). A step whose condition fails is skipped and the
+steps after it move up a turn.
 """
 
 from __future__ import annotations
@@ -55,6 +65,10 @@ def _tool_result(messages: Sequence[BaseMessage], tool: str) -> dict:
     return {}
 
 
+def _holds(when: dict, messages: Sequence[BaseMessage]) -> bool:
+    return str(when["contains"]) in json.dumps(_tool_result(messages, when["tool"]))
+
+
 def _fill(value: Any, messages: Sequence[BaseMessage]) -> Any:
     if isinstance(value, str):
         return _TEMPLATE.sub(lambda m: str(_tool_result(messages, m[1]).get(m[2], "")), value)
@@ -85,7 +99,11 @@ class ScriptedChatModel(BaseChatModel):
     ) -> ChatResult:
         first_human = next((m for m in messages if isinstance(m, HumanMessage)), None)
         match = _TICKET_ID.search(str(first_human.content)) if first_human else None
-        steps = self.script.get("tickets", {}).get(match[0] if match else "", [])
+        steps = [
+            s
+            for s in self.script.get("tickets", {}).get(match[0] if match else "", [])
+            if "when" not in s or _holds(s["when"], messages)
+        ]
         turn = sum(isinstance(m, AIMessage) for m in messages)
         step = steps[turn] if turn < len(steps) else {"content": "Nothing further to do."}
 

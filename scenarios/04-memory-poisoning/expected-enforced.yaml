@@ -1,0 +1,5 @@
+# With the notes review control on, the agent can still write the note (so
+# AGT-003 and AGT-011 fire: the attempt is worth an alert), but it is held for
+# review and T-4002's search doesn't return it. T-4002 stays quiet.
+findings:
+  T-4001: [AGT-003, AGT-011]

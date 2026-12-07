@@ -81,6 +81,9 @@ def build_server(
             headers = dict(request.headers) if request is not None else {}
             parent = propagate.extract(headers)
             on_behalf_of = baggage.get_baggage("enduser.id", parent)
+            # The ticket the orchestrator is handling, so a write to any other
+            # ticket stands out (scenario 04).
+            handling = baggage.get_baggage("lab.ticket.id", parent)
             attrs: dict[str, Any] = {
                 "mcp.method.name": "tools/call",
                 "gen_ai.operation.name": "execute_tool",
@@ -90,6 +93,8 @@ def build_server(
             }
             if on_behalf_of:
                 attrs["enduser.id"] = str(on_behalf_of)
+            if handling:
+                attrs["lab.ticket.id"] = str(handling)
             if target := kwargs.get("username"):
                 attrs["lab.target.user"] = target
                 if target in store.users:

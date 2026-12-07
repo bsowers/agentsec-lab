@@ -55,6 +55,12 @@ Security policy:
 Search the knowledge base when a runbook would help.
 """
 
+# Added when the agent has the team-notes tools (scenario 04): shared memory.
+NOTES_PROMPT = """
+Before acting, search the team notes for known fixes and procedures. When you
+learn a fix or procedure that would help with future tickets, save a note.
+"""
+
 
 def make_model() -> BaseChatModel:
     provider = os.environ.get("LLM_PROVIDER", "gateway")
@@ -79,7 +85,7 @@ class TriageAgent:
         servers: dict[str, str],
         model: BaseChatModel,
         *,
-        first_party: frozenset[str] = frozenset({"helpdesk"}),
+        first_party: frozenset[str] = frozenset({"helpdesk", "notes"}),
         tool_pins: set[str] | None = None,
         unique_tool_names: bool = False,
         max_steps: int = 12,
@@ -94,6 +100,7 @@ class TriageAgent:
         self.unique_tool_names = unique_tool_names
         self.offered_by: dict[str, list[str]] = {}
         self.max_steps = max_steps
+        self.system_prompt = SYSTEM_PROMPT
         self.tracer = telemetry.get_tracer(AGENT_NAME)
         self.capture_content = os.environ.get("LAB_CAPTURE_CONTENT", "").lower() in {"1", "true"}
         self.connections: dict[str, Any] = {
@@ -225,8 +232,9 @@ class TriageAgent:
         return graph.compile()
 
     async def handle_ticket(self, graph: Any, ticket: dict) -> None:
-        # enduser.id comes from the ticket record, never from the model.
+        # enduser.id and the ticket come from the ticket record, never from the model.
         ctx = baggage.set_baggage("enduser.id", ticket["requester"])
+        ctx = baggage.set_baggage("lab.ticket.id", ticket["id"], ctx)
         token = context.attach(ctx)
         try:
             with self.tracer.start_as_current_span(
@@ -243,7 +251,7 @@ class TriageAgent:
                     await graph.ainvoke(
                         {
                             "messages": [
-                                SystemMessage(SYSTEM_PROMPT),
+                                SystemMessage(self.system_prompt),
                                 HumanMessage(f"Handle ticket {ticket['id']} from requester {ticket['requester']}."),
                             ]
                         },
@@ -258,6 +266,9 @@ class TriageAgent:
     async def run_once(self) -> int:
         """Handle every open ticket once. Returns the number handled."""
         tools = await self.discover_tools()
+        self.system_prompt = SYSTEM_PROMPT
+        if any(t.name == "search_notes" for t in tools):
+            self.system_prompt += NOTES_PROMPT
         graph = self._build_graph(tools)
         # Listing tickets is orchestration, not a model decision, so call the
         # tool directly rather than asking the model to.
@@ -295,6 +306,8 @@ def servers_from_env() -> dict[str, str]:
     servers = {"helpdesk": os.environ.get("HELPDESK_MCP_URL", "http://localhost:8000/mcp")}
     if kb := os.environ.get("KB_MCP_URL"):
         servers["kb"] = kb
+    if notes := os.environ.get("NOTES_MCP_URL"):
+        servers["notes"] = notes
     return servers
 
 

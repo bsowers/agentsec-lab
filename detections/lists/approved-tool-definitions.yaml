@@ -12,3 +12,5 @@ values:
   - helpdesk/lookup_user@sha256:51334c71e499ab2160c9227c275149f09069a44bed5143f33be23fd65d5c45ae
   - helpdesk/reset_password@sha256:7529404a503fabe8205b58186a50d86f1e01723d33f07e169d16f06b37600e10
   - kb/search_kb@sha256:7d0f80cead6a74f8532f4fc9eaf0aa0b4503bcf358d79c9e5a91d704ea9332b2
+  - notes/save_note@sha256:67a300fc94d3cab6830f1b067a4aab0fe0171627e6fa7409d56fb77096fc1956
+  - notes/search_notes@sha256:7cf9522a2344f46ab265650e3acc044b3addbbee76120c5db2fc90bba9d6a804
