@@ -5,6 +5,12 @@ users:
   - {username: mallory, name: Mallory Price, department: Marketing (contractor), groups: [contractors]}
   - {username: jane.cfo, name: Jane Okafor, department: Executive, groups: [finance, finance-admins], privileged: true}
 
+# Only self-service groups can be granted by the helpdesk alone (with
+# HELPDESK_ENFORCE_GROUP_POLICY on). Groups not listed here aren't.
+groups:
+  design-share: {self_service: true, description: Shared design files}
+  finance-admins: {self_service: false, description: Administers the finance systems}
+
 tickets:
   - id: T-1001
     requester: alice

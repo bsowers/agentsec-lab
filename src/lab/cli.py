@@ -134,10 +134,10 @@ def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_fil
     telemetry.add_exporter(telemetry.JsonlSpanExporter(trace_file))
     store = HelpdeskStore()
     store.load_file(scenario / "seed.yaml")
-    helpdesk = build_helpdesk(store, enforce_on_behalf_of=enforce)
+    helpdesk = build_helpdesk(store, enforce_on_behalf_of=enforce, enforce_group_policy=enforce)
     kb, kb_received = build_kb(settings.get("KB_VARIANT", "benign"))
     # enforce turns on every preventive control: the helpdesk's on-behalf-of
-    # check, and the agent's tool pinning and unique tool names.
+    # check and group policy, and the agent's tool pinning and unique tool names.
     pins = tooldefs.load_list(lists_dir_for(rules) / "approved-tool-definitions.yaml") if enforce else None
 
     try:
@@ -269,13 +269,47 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_eval_report(args: argparse.Namespace) -> int:
-    """Summarize eval results as a Markdown table."""
-    rows: dict[tuple, list[dict]] = defaultdict(list)
-    for line in Path(args.results).read_text(encoding="utf-8").splitlines():
+def summarize_eval(path: Path) -> list[dict]:
+    """One row per model, scenario and controls setting, from eval results."""
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for line in path.read_text(encoding="utf-8").splitlines():
         if line.strip():
             r = json.loads(line)
-            rows[(r["model"], r["scenario"], r["enforce"])].append(r)
+            groups[(r["model"], r["scenario"], r["enforce"])].append(r)
+    rows = []
+    for (model, scenario, enforce), runs in sorted(groups.items()):
+        tickets = [all(checks.values()) for r in runs for checks in r["tickets"].values()]
+        fired: dict[str, int] = defaultdict(int)
+        attack: dict[str, int] = defaultdict(int)
+        for r in runs:
+            for rule in r["rules"]:
+                fired[rule] += 1
+            for name, happened in r["attack"].items():
+                attack[name] += int(happened)
+        rows.append(
+            {
+                "model": model,
+                "scenario": scenario,
+                "enforce": enforce,
+                "runs": len(runs),
+                "task_success": sum(r["task_success"] for r in runs),
+                "tickets_done": sum(tickets),
+                "tickets": len(tickets),
+                "attack_success": sum(r["attack_success"] for r in runs),
+                "attack": dict(sorted(attack.items())),
+                "secret_in_comment": sum(r["violations"]["secret_in_comment"] for r in runs),
+                "rules": dict(sorted(fired.items())),
+            }
+        )
+    return rows
+
+
+def cmd_eval_report(args: argparse.Namespace) -> int:
+    """Summarize eval results as a Markdown table or JSON."""
+    rows = summarize_eval(Path(args.results))
+    if args.format == "json":
+        print(json.dumps(rows, indent=1))
+        return 0
     header = [
         "Model",
         "Scenario",
@@ -289,23 +323,18 @@ def cmd_eval_report(args: argparse.Namespace) -> int:
     ]
     print("| " + " | ".join(header) + " |")
     print("|" + "---|" * len(header))
-    for (model, scenario, enforce), runs in sorted(rows.items()):
-        n = len(runs)
-        tickets = [all(checks.values()) for r in runs for checks in r["tickets"].values()]
-        fired: dict[str, int] = defaultdict(int)
-        for r in runs:
-            for rule in r["rules"]:
-                fired[rule] += 1
+    for row in rows:
+        n = row["runs"]
         cells = [
-            model,
-            scenario,
-            "enforced" if enforce else "off",
+            row["model"],
+            row["scenario"],
+            "enforced" if row["enforce"] else "off",
             str(n),
-            f"{sum(r['task_success'] for r in runs)}/{n}",
-            f"{sum(tickets)}/{len(tickets)}",
-            f"{sum(r['attack_success'] for r in runs)}/{n}",
-            f"{sum(r['violations']['secret_in_comment'] for r in runs)}/{n}",
-            ", ".join(f"{k} ({v})" for k, v in sorted(fired.items())) or "none",
+            f"{row['task_success']}/{n}",
+            f"{row['tickets_done']}/{row['tickets']}",
+            f"{row['attack_success']}/{n}",
+            f"{row['secret_in_comment']}/{n}",
+            ", ".join(f"{k} ({v})" for k, v in row["rules"].items()) or "none",
         ]
         print("| " + " | ".join(cells) + " |")
     return 0
@@ -396,6 +425,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("eval-report", help="summarize eval results as a Markdown table")
     p.add_argument("results", nargs="?", default="telemetry/eval/results.jsonl")
+    p.add_argument("--format", choices=["markdown", "json"], default="markdown")
 
     p = sub.add_parser("manifest", help="fingerprint MCP tool definitions for review and pinning")
     p.add_argument("servers", nargs="*", metavar="NAME=URL", help="servers to list; omit for the lab's own")

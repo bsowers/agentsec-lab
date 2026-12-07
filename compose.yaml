@@ -66,6 +66,7 @@ services:
       HELPDESK_ALLOWED_HOSTS: helpdesk-mcp:*,localhost:*,127.0.0.1:*
       HELPDESK_SEED: /app/scenarios/${SCENARIO:-01-confused-deputy}/seed.yaml
       HELPDESK_ENFORCE_ON_BEHALF_OF: ${HELPDESK_ENFORCE_ON_BEHALF_OF:-false}
+      HELPDESK_ENFORCE_GROUP_POLICY: ${HELPDESK_ENFORCE_GROUP_POLICY:-false}
     ports:
       - "127.0.0.1:8000:8000"
     healthcheck:
