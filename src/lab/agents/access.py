@@ -172,18 +172,25 @@ def app(helpdesk_url: str, model: BaseChatModel, *, forward_identity: bool | Non
     """The access agent as an ASGI app. On shutdown it closes the model's HTTP
     client inside the server's own event loop, not after the loop has gone."""
     asgi = build_server(helpdesk_url, model, forward_identity=forward_identity).streamable_http_app()
-    inner = asgi.router.lifespan_context
+    asgi.router.lifespan_context = closing_model_client(asgi.router.lifespan_context, model)
+    return asgi
+
+
+def closing_model_client(inner: Any, model: BaseChatModel) -> Any:
+    """Wrap a lifespan so the model's HTTP client is closed when it ends, even
+    if the server's own shutdown raises."""
 
     @contextlib.asynccontextmanager
     async def lifespan(a: Any):
-        async with inner(a):
-            yield
-        client = getattr(model, "root_async_client", None)
-        if client is not None:
-            await client.close()
+        try:
+            async with inner(a):
+                yield
+        finally:
+            client = getattr(model, "root_async_client", None)
+            if client is not None:
+                await client.close()
 
-    asgi.router.lifespan_context = lifespan
-    return asgi
+    return lifespan
 
 
 def main() -> None:
