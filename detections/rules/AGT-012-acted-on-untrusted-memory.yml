@@ -1,0 +1,30 @@
+id: AGT-012
+title: Agent acted after reading memory another requester's ticket wrote
+severity: high
+description: |
+  The agent searched shared memory, got back an unreviewed note that was
+  written while it acted for someone else, and then changed something in the
+  helpdesk. That requester's text is now steering this run: the planting
+  and the harm sit in different traces, for different users, so no
+  single-trace rule about the planting ticket can see the harm.
+
+  The notes server records where each such note came from
+  (lab.memory.source_tickets, source_users and source_traces), so the
+  finding links back to the trace that planted it. Start there.
+
+  Tune: any write after reading a tainted note fires, including harmless
+  replies. The fix is upstream: review notes before they are shared (see
+  NOTES_ENFORCE_REVIEW), after which this rule should be silent.
+references:
+  owasp_agentic: [ASI06 Memory and Context Poisoning]
+  owasp_llm: [LLM04 Data and Model Poisoning]
+  mitre_atlas: [AML.T0080 AI Agent Context Poisoning]
+detection:
+  sequence:
+    - where:
+        - {field: service.name, equals: notes-mcp}
+        - {field: gen_ai.tool.name, equals: search_notes}
+        - {field: lab.memory.untrusted, equals: true}
+    - where:
+        - {field: service.name, equals: helpdesk-mcp}
+        - {field: gen_ai.tool.name, in: [reset_password, add_to_group, add_comment, close_ticket]}

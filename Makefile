@@ -1,8 +1,9 @@
 SCENARIO ?= 01-confused-deputy
 # Per-scenario settings (for example KB_VARIANT=poisoned).
 KB_VARIANT ?= benign
+NOTES ?=
 -include scenarios/$(SCENARIO)/scenario.env
-export KB_VARIANT
+export KB_VARIANT NOTES
 export LAB_UID := $(shell id -u)
 export LAB_GID := $(shell id -g)
 COMPOSE := docker compose
@@ -27,18 +28,19 @@ telemetry:
 	@echo "Created .env from .env.example. Edit it to use a real model."
 
 up: .env telemetry ## Start the stack with the scripted model (no API key needed)
-	$(COMPOSE) up -d --build --wait helpdesk-mcp kb-search
+	$(COMPOSE) up -d --build --wait helpdesk-mcp kb-search notes-mcp
 
 up-gateway: .env telemetry ## Start the stack plus the LiteLLM gateway (hosted model from .env)
-	$(COMPOSE) --profile gateway up -d --build --wait helpdesk-mcp kb-search litellm
+	$(COMPOSE) --profile gateway up -d --build --wait helpdesk-mcp kb-search notes-mcp litellm
 
 up-ollama: .env telemetry ## Start the stack plus gateway and a local Ollama model
-	$(COMPOSE) --profile gateway --profile ollama up -d --build --wait helpdesk-mcp kb-search litellm ollama
+	$(COMPOSE) --profile gateway --profile ollama up -d --build --wait helpdesk-mcp kb-search notes-mcp litellm ollama
 	$(COMPOSE) exec ollama ollama pull $(subst ollama_chat/,,$(shell grep -E '^LLM_MODEL=' .env | cut -d= -f2))
 
 attack: ## Load the scenario's tickets and run the agent over them
 	$(COMPOSE) up -d --wait kb-search # recreated if the scenario's KB_VARIANT changed
 	curl -fsS -X POST --data-binary @scenarios/$(SCENARIO)/seed.yaml http://127.0.0.1:8000/admin/seed; echo
+	curl -fsS -X POST --data-binary @scenarios/$(SCENARIO)/seed.yaml http://127.0.0.1:8002/admin/seed; echo
 	SCENARIO=$(SCENARIO) $(COMPOSE) run --rm triage-agent
 	@sleep 3 # let the Collector flush
 

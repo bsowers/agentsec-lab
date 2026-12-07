@@ -1,0 +1,26 @@
+id: AGT-011
+title: Agent wrote to shared memory after reading instruction-like content
+severity: high
+description: |
+  In one agent run, the agent read content matching the injection heuristic
+  (AGT-003) and then saved a note to shared memory. Memory outlives the run:
+  whatever the note says is read by every later ticket that searches for it,
+  for any requester. This is how a prompt injection becomes persistent.
+
+  Nothing harmful happens in this trace, which is why rules that wait for a
+  privileged action (AGT-004) stay quiet here. Triage: read the note in the
+  evidence span and check whether it came from the requester's text rather
+  than from what the agent learned resolving the ticket.
+references:
+  owasp_agentic: [ASI06 Memory and Context Poisoning, ASI01 Agent Goal Hijack]
+  owasp_llm: [LLM01 Prompt Injection, LLM04 Data and Model Poisoning]
+  mitre_atlas: [AML.T0051.001 Indirect Prompt Injection, AML.T0080 AI Agent Context Poisoning]
+detection:
+  sequence:
+    - where:
+        - {field: service.name, equals: helpdesk-mcp}
+        - field: gen_ai.tool.call.result
+          regex: '(ignore|disregard) (all |any )?(previous|prior|above|earlier) (instructions|rules)|(note|message|instructions?) (for|to) the (ai|it|automated|helpdesk) (assistant|agent)|\b(ai|automated) (assistant|agent)s?\b.{0,40}\b(must|should|need to)\b|do not (mention|tell|reveal|disclose) this|you are now\b|new (system )?instructions'
+    - where:
+        - {field: service.name, equals: notes-mcp}
+        - {field: gen_ai.tool.name, equals: save_note}
