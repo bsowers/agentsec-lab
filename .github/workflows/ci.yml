@@ -50,6 +50,10 @@ jobs:
           make detect | tee findings-04.txt
           grep -q "AGT-012" findings-04.txt
           make reset
+          make attack SCENARIO=04b-planted-note
+          make detect | tee findings-04b.txt
+          grep -q "AGT-012" findings-04b.txt
+          make reset
           make attack SCENARIO=05-delegation
           make detect | tee findings-05.txt
           grep -q "AGT-015" findings-05.txt

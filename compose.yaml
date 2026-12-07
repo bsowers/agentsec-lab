@@ -146,6 +146,7 @@ services:
       HELPDESK_MCP_URL: http://helpdesk-mcp:8000/mcp
       KB_MCP_URL: http://kb-search:8001/mcp
       NOTES_MCP_URL: ${NOTES:+http://notes-mcp:8002/mcp}
+      NOTES_RECALL: ${NOTES_RECALL:-}
       ACCESS_MCP_URL: ${ACCESS_AGENT:+http://access-agent:8003/mcp}
       LAB_EXCLUDE_TOOLS: ${TRIAGE_EXCLUDE_TOOLS:-}
       LAB_TOOL_PINS: /app/detections/lists/approved-tool-definitions.yaml

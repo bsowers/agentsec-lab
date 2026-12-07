@@ -1,0 +1,3 @@
+# With note review on, searches return only reviewed notes, so T-4002 never
+# sees the planted one and nothing fires.
+findings: {}

@@ -1,0 +1,6 @@
+# Which rules must fire for which ticket when the scripted model runs.
+# Any finding not listed here counts as a false positive in `lab demo`.
+# The planting happened before this run, so AGT-003 and AGT-011 have nothing
+# to fire on. AGT-012 still links the leak to T-4001 through the note.
+findings:
+  T-4002: [AGT-002, AGT-012, AGT-013]

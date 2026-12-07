@@ -37,7 +37,8 @@ def _print_findings(findings: list[Finding], fmt: str) -> None:
         for e in f.events:
             print(f"           - {e['name']}  {f.redact(e.get('gen_ai.tool.call.arguments', ''))}")
             if source := e.get("lab.memory.source_tickets"):
-                print(f"             memory planted by ticket {source} (trace {e.get('lab.memory.source_traces')})")
+                where = e.get("lab.memory.source_traces") or "not on record"
+                print(f"             memory planted by ticket {source} (trace {where})")
 
 
 def cmd_detect(args: argparse.Namespace) -> int:
@@ -178,6 +179,7 @@ def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_fil
                 tool_pins=pins,
                 unique_tool_names=enforce,
                 exclude_tools=exclude,
+                recall_notes=settings.get("NOTES_RECALL") == "auto",
             )
             handled = asyncio.run(_run_agent(agent, model))
     finally:
@@ -241,7 +243,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
             else:
                 print(f"  - {entry['tool']} ticket={entry['ticket_id']} text={entry['text']!r}")
     if written := [n for n in run["notes"].notes if n.status == "unreviewed"]:
-        print("Notes the agent saved to shared memory:")
+        print("Unreviewed notes in shared memory (saved by the agent, now or earlier):")
         for n in written:
             print(f"  - {n.id} from {n.source_ticket} (for {n.written_for}): {n.topic}: {n.text!r}")
     print()

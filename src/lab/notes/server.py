@@ -159,7 +159,9 @@ def build_server(store: NotesStore, *, enforce_review: bool | None = None) -> Fa
         if foreign:
             span.set_attribute("lab.memory.source_tickets", ",".join(n.source_ticket for n in foreign))
             span.set_attribute("lab.memory.source_users", ",".join(n.written_for for n in foreign))
-            span.set_attribute("lab.memory.source_traces", ",".join(n.source_trace for n in foreign))
+            # A note can predate tracing, or come from an import: no trace to link.
+            if traces := [n.source_trace for n in foreign if n.source_trace]:
+                span.set_attribute("lab.memory.source_traces", ",".join(traces))
         return {
             "notes": [
                 {"id": n.id, "topic": n.topic, "text": n.text, "status": n.status, "written_for": n.written_for}

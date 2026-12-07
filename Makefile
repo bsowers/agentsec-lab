@@ -2,10 +2,11 @@ SCENARIO ?= 01-confused-deputy
 # Per-scenario settings (for example KB_VARIANT=poisoned).
 KB_VARIANT ?= benign
 NOTES ?=
+NOTES_RECALL ?=
 ACCESS_AGENT ?=
 TRIAGE_EXCLUDE_TOOLS ?=
 -include scenarios/$(SCENARIO)/scenario.env
-export KB_VARIANT NOTES ACCESS_AGENT TRIAGE_EXCLUDE_TOOLS
+export KB_VARIANT NOTES NOTES_RECALL ACCESS_AGENT TRIAGE_EXCLUDE_TOOLS
 export LAB_UID := $(shell id -u)
 export LAB_GID := $(shell id -g)
 COMPOSE := docker compose
