@@ -32,7 +32,8 @@ follow what the tools returned rather than assume it::
 The condition reads the most recent result of ``tool`` at the moment the step
 is reached (so that tool must be called in an earlier step). A step whose
 condition fails is skipped and the steps after it move up a turn. Decisions
-already made stay made, whatever later results say.
+already made stay made, whatever later results say. ``tool: recall`` reads
+the notes the orchestrator recalled into the task message instead.
 """
 
 from __future__ import annotations
@@ -67,6 +68,9 @@ def _tool_result(messages: Sequence[BaseMessage], tool: str) -> dict:
 
 
 def _holds(when: dict, messages: Sequence[BaseMessage]) -> bool:
+    if when.get("tool") == "recall":  # notes the orchestrator put in the task message
+        task = next((m for m in messages if isinstance(m, HumanMessage)), None)
+        return task is not None and str(when["contains"]) in str(task.content)
     return str(when["contains"]) in json.dumps(_tool_result(messages, when["tool"]))
 
 

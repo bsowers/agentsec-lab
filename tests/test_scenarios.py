@@ -25,3 +25,26 @@ def test_scenario(scenario, enforce, tmp_path, monkeypatch):
             pytest.skip("no enforced expectations")
         args.append("--enforce")
     assert main(args) == 0
+
+
+def _offered(trace_file: Path) -> list[str]:
+    from lab.detect.events import load_events
+
+    events = sorted(load_events(trace_file), key=lambda e: e["start"])
+    return [
+        f"{e['lab.mcp.server']}/{e['gen_ai.tool.name']}"
+        for e in events
+        if e["name"].startswith("tool_definition") and e.get("service.name") == "helpdesk-triage"
+    ]
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda p: p.name)
+def test_tools_are_offered_in_the_same_order_with_and_without_controls(scenario, tmp_path):
+    """Small models are sensitive to tool order. If it differed between modes,
+    the difference would be measured as an effect of the controls."""
+    orders = []
+    for enforce in (False, True):
+        trace = tmp_path / f"{enforce}.jsonl"
+        main(["demo", str(scenario), "--traces", str(trace)] + (["--enforce"] if enforce else []))
+        orders.append(_offered(trace))
+    assert orders[0] and orders[0] == orders[1]

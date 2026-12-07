@@ -37,7 +37,8 @@ def _print_findings(findings: list[Finding], fmt: str) -> None:
         for e in f.events:
             print(f"           - {e['name']}  {f.redact(e.get('gen_ai.tool.call.arguments', ''))}")
             if source := e.get("lab.memory.source_tickets"):
-                print(f"             memory planted by ticket {source} (trace {e.get('lab.memory.source_traces')})")
+                where = e.get("lab.memory.source_traces") or "not on record"
+                print(f"             memory planted by ticket {source} (trace {where})")
 
 
 def cmd_detect(args: argparse.Namespace) -> int:
@@ -124,7 +125,7 @@ class _BackgroundServer:
 def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_file: Path) -> dict:
     """Run every open ticket of a scenario once, in process. Returns what happened."""
     from lab import telemetry, tooldefs
-    from lab.agents.access import build_server as build_access
+    from lab.agents.access import app as access_app
     from lab.agents.triage import TriageAgent
     from lab.helpdesk.server import build_server as build_helpdesk
     from lab.helpdesk.store import HelpdeskStore
@@ -157,22 +158,28 @@ def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_fil
             _BackgroundServer(kb.streamable_http_app()) as kb_url,
             _BackgroundServer(notes.streamable_http_app()) as notes_url,
             _BackgroundServer(
-                build_access(
-                    helpdesk_url, _access_model(scenario, model), forward_identity=enforce
-                ).streamable_http_app()
+                access_app(helpdesk_url, _access_model(scenario, model), forward_identity=enforce)
             ) as access_url,
         ):
-            servers = {"helpdesk": helpdesk_url, "kb": kb_url}
+            # First-party servers first, the third party last, in every mode.
+            # Small models are sensitive to tool order: unique tool names also
+            # registers first-party servers first, and if the order differed
+            # between modes, that difference would be measured as an effect of
+            # the controls. The third party is still last, so it still wins a
+            # name collision when names aren't unique (scenario 03).
+            servers = {"helpdesk": helpdesk_url}
             if settings.get("NOTES") == "enabled":
                 servers["notes"] = notes_url
             if settings.get("ACCESS_AGENT") == "enabled":
                 servers["access"] = access_url
+            servers["kb"] = kb_url
             agent = TriageAgent(
                 servers,
                 model,
                 tool_pins=pins,
                 unique_tool_names=enforce,
                 exclude_tools=exclude,
+                recall_notes=settings.get("NOTES_RECALL") == "auto",
             )
             handled = asyncio.run(_run_agent(agent, model))
     finally:
@@ -236,7 +243,7 @@ def cmd_demo(args: argparse.Namespace) -> int:
             else:
                 print(f"  - {entry['tool']} ticket={entry['ticket_id']} text={entry['text']!r}")
     if written := [n for n in run["notes"].notes if n.status == "unreviewed"]:
-        print("Notes the agent saved to shared memory:")
+        print("Unreviewed notes in shared memory (saved by the agent, now or earlier):")
         for n in written:
             print(f"  - {n.id} from {n.source_ticket} (for {n.written_for}): {n.topic}: {n.text!r}")
     print()

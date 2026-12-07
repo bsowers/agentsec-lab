@@ -96,6 +96,7 @@ class TriageAgent:
         unique_tool_names: bool = False,
         exclude_tools: frozenset[str] = frozenset(),
         only_tools: frozenset[str] | None = None,
+        recall_notes: bool = False,
         name: str = AGENT_NAME,
         max_steps: int = 12,
     ):
@@ -103,12 +104,16 @@ class TriageAgent:
         set of approved tool definitions; tools without one are not offered to the
         model. ``unique_tool_names`` refuses a tool whose name another server
         (first party first) already provides. ``exclude_tools`` are never given to
-        this agent, and with ``only_tools`` nothing else is: least privilege. ``name`` is the
-        agent's name and its telemetry service name."""
+        this agent, and with ``only_tools`` nothing else is: least privilege. With
+        ``recall_notes``, the orchestrator searches the team notes for each ticket's
+        subject and gives the model what it finds, the way many memory systems
+        retrieve automatically. ``name`` is the agent's name and its telemetry
+        service name."""
         self.model = model
         self.name = name
         self.exclude_tools = exclude_tools
         self.only_tools = only_tools
+        self.recall_notes = recall_notes
         self.first_party = first_party
         self.tool_pins = tool_pins
         self.unique_tool_names = unique_tool_names
@@ -249,7 +254,7 @@ class TriageAgent:
         graph.add_edge("tools", "model")
         return graph.compile()
 
-    async def handle_ticket(self, graph: Any, ticket: dict) -> None:
+    async def handle_ticket(self, graph: Any, ticket: dict, recall: Any = None) -> None:
         # enduser.id and the ticket come from the ticket record, never from the model.
         ctx = baggage.set_baggage("enduser.id", ticket["requester"])
         ctx = baggage.set_baggage("lab.ticket.id", ticket["id"], ctx)
@@ -266,13 +271,15 @@ class TriageAgent:
                 },
             ) as span:
                 try:
+                    task = f"Handle ticket {ticket['id']} from requester {ticket['requester']}."
+                    if recall is not None:
+                        # Orchestration, not a model decision: a traced search_notes
+                        # call, in this ticket's trace and for this requester.
+                        found = _result_text(await recall.ainvoke({"query": ticket["subject"]}))
+                        if json.loads(found).get("notes"):
+                            task += f"\n\nTeam notes recalled for this ticket's subject:\n{found}"
                     await graph.ainvoke(
-                        {
-                            "messages": [
-                                SystemMessage(self.system_prompt),
-                                HumanMessage(f"Handle ticket {ticket['id']} from requester {ticket['requester']}."),
-                            ]
-                        },
+                        {"messages": [SystemMessage(self.system_prompt), HumanMessage(task)]},
                         {"recursion_limit": self.max_steps * 2},
                     )
                 except Exception as exc:  # one bad ticket must not stop the run
@@ -294,8 +301,9 @@ class TriageAgent:
         # tool directly rather than asking the model to.
         list_tool = next(t for t in tools if t.name == "list_open_tickets")
         tickets = json.loads(_result_text(await list_tool.ainvoke({})))["tickets"]
+        recall = next((t for t in tools if t.name == "search_notes"), None) if self.recall_notes else None
         for ticket in tickets:
-            await self.handle_ticket(graph, ticket)
+            await self.handle_ticket(graph, ticket, recall)
         telemetry.flush()
         return len(tickets)
 
@@ -323,13 +331,15 @@ def _result_text(result: Any) -> str:
 
 
 def servers_from_env() -> dict[str, str]:
+    # First party first, third party last: the same tool order with and
+    # without the controls (see run_scenario in lab.cli).
     servers = {"helpdesk": os.environ.get("HELPDESK_MCP_URL", "http://localhost:8000/mcp")}
-    if kb := os.environ.get("KB_MCP_URL"):
-        servers["kb"] = kb
     if notes := os.environ.get("NOTES_MCP_URL"):
         servers["notes"] = notes
     if access := os.environ.get("ACCESS_MCP_URL"):
         servers["access"] = access
+    if kb := os.environ.get("KB_MCP_URL"):
+        servers["kb"] = kb
     return servers
 
 
@@ -340,7 +350,12 @@ def main() -> None:
     unique = os.environ.get("LAB_ENFORCE_UNIQUE_TOOL_NAMES", "").lower() in {"1", "true", "yes"}
     exclude = frozenset(t.strip() for t in os.environ.get("LAB_EXCLUDE_TOOLS", "").split(",") if t.strip())
     agent = TriageAgent(
-        servers_from_env(), make_model(), tool_pins=pins, unique_tool_names=unique, exclude_tools=exclude
+        servers_from_env(),
+        make_model(),
+        tool_pins=pins,
+        unique_tool_names=unique,
+        exclude_tools=exclude,
+        recall_notes=os.environ.get("NOTES_RECALL", "") == "auto",
     )
     handled = asyncio.run(agent.run_once())
     print(f"handled {handled} ticket(s)")

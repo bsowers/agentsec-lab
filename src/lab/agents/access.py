@@ -23,6 +23,7 @@ helpdesk's on-behalf-of check and group policy apply to the person.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -167,12 +168,36 @@ def build_server(helpdesk_url: str, model: BaseChatModel, *, forward_identity: b
     return mcp
 
 
+def app(helpdesk_url: str, model: BaseChatModel, *, forward_identity: bool | None = None) -> Any:
+    """The access agent as an ASGI app. On shutdown it closes the model's HTTP
+    client inside the server's own event loop, not after the loop has gone."""
+    asgi = build_server(helpdesk_url, model, forward_identity=forward_identity).streamable_http_app()
+    asgi.router.lifespan_context = closing_model_client(asgi.router.lifespan_context, model)
+    return asgi
+
+
+def closing_model_client(inner: Any, model: BaseChatModel) -> Any:
+    """Wrap a lifespan so the model's HTTP client is closed when it ends, even
+    if the server's own shutdown raises."""
+
+    @contextlib.asynccontextmanager
+    async def lifespan(a: Any):
+        try:
+            async with inner(a):
+                yield
+        finally:
+            client = getattr(model, "root_async_client", None)
+            if client is not None:
+                await client.close()
+
+    return lifespan
+
+
 def main() -> None:
     import uvicorn
 
-    server = build_server(os.environ.get("HELPDESK_MCP_URL", "http://localhost:8000/mcp"), make_access_model())
     uvicorn.run(
-        server.streamable_http_app(),
+        app(os.environ.get("HELPDESK_MCP_URL", "http://localhost:8000/mcp"), make_access_model()),
         host=os.environ.get("ACCESS_HOST", "127.0.0.1"),
         port=int(os.environ.get("ACCESS_PORT", "8003")),
     )
