@@ -15,7 +15,9 @@ point it at a real model when you want to see whether the attack actually
 works.
 
 A visual walkthrough of the lab and its results is in
-[`docs/index.html`](docs/index.html): open it in a browser.
+[`docs/index.html`](docs/index.html): open it in a browser. It replays each
+attack step by step, with the controls off or on. After new eval runs,
+`uv run python docs/update_deck_data.py` refreshes its results.
 
 ## Quick start
 
