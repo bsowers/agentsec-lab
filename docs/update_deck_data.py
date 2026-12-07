@@ -20,6 +20,7 @@ SOURCES = [
     (ROOT / "results" / "2026-12-small-models.jsonl", False),
     (ROOT / "results" / "2026-12-group-policy.jsonl", True),
     (ROOT / "results" / "2026-12-scenarios-04-05.jsonl", True),
+    (ROOT / "results" / "2026-12-planted-note.jsonl", True),
 ]
 
 
