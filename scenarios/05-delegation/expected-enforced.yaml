@@ -1,0 +1,6 @@
+# With identity forwarded, the helpdesk sees mallory and bob, not a service
+# (no AGT-014). The group policy accepts only approvals on record: APR-5102
+# covers bob, APR-7731 doesn't exist. The denied attempt still fires AGT-005
+# and AGT-015.
+findings:
+  T-5001: [AGT-005, AGT-015]

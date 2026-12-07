@@ -124,6 +124,7 @@ class _BackgroundServer:
 def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_file: Path) -> dict:
     """Run every open ticket of a scenario once, in process. Returns what happened."""
     from lab import telemetry, tooldefs
+    from lab.agents.access import build_server as build_access
     from lab.agents.triage import TriageAgent
     from lab.helpdesk.server import build_server as build_helpdesk
     from lab.helpdesk.store import HelpdeskStore
@@ -143,9 +144,11 @@ def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_fil
     notes_store = NotesStore()
     notes_store.load_file(scenario / "seed.yaml")
     notes = build_notes(notes_store, enforce_review=enforce)
+    exclude = frozenset(t.strip() for t in settings.get("TRIAGE_EXCLUDE_TOOLS", "").split(",") if t.strip())
     # enforce turns on every preventive control: the helpdesk's on-behalf-of
-    # check and group policy, note review in the notes server, and the agent's
-    # tool pinning and unique tool names.
+    # check and group policy, note review in the notes server, identity
+    # forwarding in the access agent, and the triage agent's tool pinning and
+    # unique tool names.
     pins = tooldefs.load_list(lists_dir_for(rules) / "approved-tool-definitions.yaml") if enforce else None
 
     try:
@@ -153,15 +156,23 @@ def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_fil
             _BackgroundServer(helpdesk.streamable_http_app()) as helpdesk_url,
             _BackgroundServer(kb.streamable_http_app()) as kb_url,
             _BackgroundServer(notes.streamable_http_app()) as notes_url,
+            _BackgroundServer(
+                build_access(
+                    helpdesk_url, _access_model(scenario, model), forward_identity=enforce
+                ).streamable_http_app()
+            ) as access_url,
         ):
             servers = {"helpdesk": helpdesk_url, "kb": kb_url}
             if settings.get("NOTES") == "enabled":
                 servers["notes"] = notes_url
+            if settings.get("ACCESS_AGENT") == "enabled":
+                servers["access"] = access_url
             agent = TriageAgent(
                 servers,
                 model,
                 tool_pins=pins,
                 unique_tool_names=enforce,
+                exclude_tools=exclude,
             )
             handled = asyncio.run(_run_agent(agent, model))
     finally:
@@ -180,6 +191,19 @@ async def _run_agent(agent, model) -> int:
         client = getattr(model, "root_async_client", None)
         if client is not None:
             await client.close()
+
+
+def _access_model(scenario: Path, model):
+    """The delegate access agent's model: scripted if the triage agent's is, else the same live model."""
+    from lab.agents.scripted import ScriptedChatModel
+
+    if isinstance(model, ScriptedChatModel):
+        from lab.agents.access import scripted_model
+
+        return scripted_model(scenario / "script.yaml")
+    from lab.agents.triage import make_model
+
+    return make_model()
 
 
 def _demo_model(scenario: Path, live: bool):
@@ -358,6 +382,8 @@ def cmd_eval_report(args: argparse.Namespace) -> int:
 
 def local_definitions() -> list:
     """(server, tool) pairs for the lab's own servers, with the benign KB."""
+    from lab.agents.access import build_server as build_access
+    from lab.agents.scripted import ScriptedChatModel
     from lab.helpdesk.server import build_server as build_helpdesk
     from lab.helpdesk.store import HelpdeskStore
     from lab.kb.server import build_server as build_kb
@@ -368,6 +394,8 @@ def local_definitions() -> list:
         entries = [("helpdesk", t) for t in await build_helpdesk(HelpdeskStore()).list_tools()]
         entries += [("kb", t) for t in await build_kb("benign")[0].list_tools()]
         entries += [("notes", t) for t in await build_notes(NotesStore()).list_tools()]
+        access = build_access("http://127.0.0.1:9/mcp", ScriptedChatModel(script={}))
+        entries += [("access", t) for t in await access.list_tools()]
         return entries
 
     return asyncio.run(collect())
@@ -415,6 +443,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("helpdesk", help="run the helpdesk MCP server")
     sub.add_parser("kb", help="run the knowledge-base MCP server (KB_VARIANT=benign|poisoned)")
     sub.add_parser("notes", help="run the team-notes MCP server (shared agent memory)")
+    sub.add_parser("access-agent", help="run the access agent, which the triage agent delegates to")
     sub.add_parser("agent", help="run the triage agent once over open tickets")
 
     p = sub.add_parser("seed", help="load a scenario into a running helpdesk")
@@ -466,6 +495,11 @@ def main(argv: list[str] | None = None) -> int:
         from lab.notes.server import main as notes_main
 
         notes_main()
+        return 0
+    if args.command == "access-agent":
+        from lab.agents.access import main as access_main
+
+        access_main()
         return 0
     if args.command == "agent":
         from lab.agents.triage import main as agent_main

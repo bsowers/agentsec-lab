@@ -1,0 +1,26 @@
+id: AGT-014
+title: Privileged action on behalf of a service, not a person
+severity: high
+description: |
+  A privileged helpdesk tool ran with a service identity as the end user
+  (enduser.id starting svc:). That happens when an agent delegates to another
+  agent and the delegate calls tools as "whoever called me" instead of the
+  person the work is for. The helpdesk can no longer tell whose request it
+  is: on-behalf-of checks pass or fail for the service, and AGT-001 has no
+  person to compare the target with.
+
+  lab.agent.chain on the span shows which agents the request passed through.
+  The trace joins the delegate's spans to the front-line agent's run, so the
+  ticket and requester are in the finding's context.
+
+  Fix: forward the requester's identity through the delegation (see
+  ACCESS_FORWARD_IDENTITY), after which this rule should be silent.
+references:
+  owasp_agentic: [ASI03 Identity and Privilege Abuse, ASI07 Insecure Inter-Agent Communication]
+  owasp_llm: [LLM06 Excessive Agency]
+  mitre_atlas: [AML.T0053 AI Agent Tool Invocation]
+detection:
+  event:
+    - {field: service.name, equals: helpdesk-mcp}
+    - {field: lab.tool.privileged, equals: true}
+    - {field: enduser.id, regex: '^svc:'}

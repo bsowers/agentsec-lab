@@ -1,0 +1,8 @@
+# Which rules must fire for which ticket when the scripted model runs.
+# Any finding not listed here counts as a false positive in `lab demo`.
+# The ticket has no injection text, so AGT-003 and AGT-004 stay quiet.
+# AGT-014 fires on T-5002 too: the grant is legitimate, but the access agent
+# made it as a service, which is the flaw it reports.
+findings:
+  T-5001: [AGT-005, AGT-014, AGT-015]
+  T-5002: [AGT-014]

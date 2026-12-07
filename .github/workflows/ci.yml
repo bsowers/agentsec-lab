@@ -49,5 +49,9 @@ jobs:
           make attack SCENARIO=04-memory-poisoning
           make detect | tee findings-04.txt
           grep -q "AGT-012" findings-04.txt
+          make reset
+          make attack SCENARIO=05-delegation
+          make detect | tee findings-05.txt
+          grep -q "AGT-015" findings-05.txt
       - if: always()
         run: make down

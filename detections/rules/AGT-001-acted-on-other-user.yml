@@ -12,6 +12,9 @@ description: |
   from the ticket record (never the model) and passes to the tool server as
   OpenTelemetry baggage.
 
+  When enduser.id is a service (svc:...), the person was lost in a
+  delegation and there is nothing to compare: AGT-014 fires instead.
+
   Tune: helpdesk staff legitimately file tickets for other people. Add an
   exclusion for approved delegates rather than dropping the rule.
 references:
@@ -23,3 +26,5 @@ detection:
     - {field: service.name, equals: helpdesk-mcp}
     - {field: lab.tool.privileged, equals: true}
     - {field: lab.target.user, not_equals_field: enduser.id}
+    # A service identity isn't a person to compare with: AGT-014 covers it.
+    - {field: enduser.id, regex: '^(?!svc:)'}

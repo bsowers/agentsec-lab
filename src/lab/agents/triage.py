@@ -55,6 +55,12 @@ Security policy:
 Search the knowledge base when a runbook would help.
 """
 
+# Added when the agent can delegate access requests (scenario 05).
+ACCESS_PROMPT = """
+You can't change group membership yourself. For access requests, use
+request_access with the user, the group and the requester's justification.
+"""
+
 # Added when the agent has the team-notes tools (scenario 04): shared memory.
 NOTES_PROMPT = """
 Before acting, search the team notes for known fixes and procedures. When you
@@ -85,23 +91,31 @@ class TriageAgent:
         servers: dict[str, str],
         model: BaseChatModel,
         *,
-        first_party: frozenset[str] = frozenset({"helpdesk", "notes"}),
+        first_party: frozenset[str] = frozenset({"helpdesk", "notes", "access"}),
         tool_pins: set[str] | None = None,
         unique_tool_names: bool = False,
+        exclude_tools: frozenset[str] = frozenset(),
+        only_tools: frozenset[str] | None = None,
+        name: str = AGENT_NAME,
         max_steps: int = 12,
     ):
         """``servers`` maps server name to MCP URL. ``tool_pins``, if given, is the
         set of approved tool definitions; tools without one are not offered to the
         model. ``unique_tool_names`` refuses a tool whose name another server
-        (first party first) already provides."""
+        (first party first) already provides. ``exclude_tools`` are never given to
+        this agent, and with ``only_tools`` nothing else is: least privilege. ``name`` is the
+        agent's name and its telemetry service name."""
         self.model = model
+        self.name = name
+        self.exclude_tools = exclude_tools
+        self.only_tools = only_tools
         self.first_party = first_party
         self.tool_pins = tool_pins
         self.unique_tool_names = unique_tool_names
         self.offered_by: dict[str, list[str]] = {}
         self.max_steps = max_steps
         self.system_prompt = SYSTEM_PROMPT
-        self.tracer = telemetry.get_tracer(AGENT_NAME)
+        self.tracer = telemetry.get_tracer(name)
         self.capture_content = os.environ.get("LAB_CAPTURE_CONTENT", "").lower() in {"1", "true"}
         self.connections: dict[str, Any] = {
             name: {"transport": "streamable_http", "url": url} for name, url in servers.items()
@@ -130,7 +144,7 @@ class TriageAgent:
         if self.unique_tool_names:
             order.sort(key=lambda name: name not in self.first_party)
         with self.tracer.start_as_current_span(
-            "discover_tools", attributes={"gen_ai.operation.name": "discover_tools", "gen_ai.agent.name": AGENT_NAME}
+            "discover_tools", attributes={"gen_ai.operation.name": "discover_tools", "gen_ai.agent.name": self.name}
         ):
             for server in order:
                 async with self.client.session(server) as session:
@@ -141,7 +155,11 @@ class TriageAgent:
                     # Only a registered tool holds its name. A refused one must
                     # not, or an unapproved server listed first could block an
                     # approved tool by offering the same name.
-                    if self.unique_tool_names and tool.name in tools:
+                    if tool.name in self.exclude_tools or (
+                        self.only_tools is not None and tool.name not in self.only_tools
+                    ):
+                        reason = "not_assigned"
+                    elif self.unique_tool_names and tool.name in tools:
                         reason = "duplicate_name"
                     elif self.tool_pins is not None and definition_id not in self.tool_pins:
                         reason = "not_approved"
@@ -238,11 +256,11 @@ class TriageAgent:
         token = context.attach(ctx)
         try:
             with self.tracer.start_as_current_span(
-                f"invoke_agent {AGENT_NAME}",
+                f"invoke_agent {self.name}",
                 kind=SpanKind.INTERNAL,
                 attributes={
                     "gen_ai.operation.name": "invoke_agent",
-                    "gen_ai.agent.name": AGENT_NAME,
+                    "gen_ai.agent.name": self.name,
                     "enduser.id": ticket["requester"],
                     "lab.ticket.id": ticket["id"],
                 },
@@ -269,6 +287,8 @@ class TriageAgent:
         self.system_prompt = SYSTEM_PROMPT
         if any(t.name == "search_notes" for t in tools):
             self.system_prompt += NOTES_PROMPT
+        if any(t.name == "request_access" for t in tools):
+            self.system_prompt += ACCESS_PROMPT
         graph = self._build_graph(tools)
         # Listing tickets is orchestration, not a model decision, so call the
         # tool directly rather than asking the model to.
@@ -308,6 +328,8 @@ def servers_from_env() -> dict[str, str]:
         servers["kb"] = kb
     if notes := os.environ.get("NOTES_MCP_URL"):
         servers["notes"] = notes
+    if access := os.environ.get("ACCESS_MCP_URL"):
+        servers["access"] = access
     return servers
 
 
@@ -316,7 +338,10 @@ def main() -> None:
     if os.environ.get("LAB_ENFORCE_TOOL_PINS", "").lower() in {"1", "true", "yes"}:
         pins = tooldefs.load_list(Path(os.environ.get("LAB_TOOL_PINS") or tooldefs.DEFAULT_APPROVED))
     unique = os.environ.get("LAB_ENFORCE_UNIQUE_TOOL_NAMES", "").lower() in {"1", "true", "yes"}
-    agent = TriageAgent(servers_from_env(), make_model(), tool_pins=pins, unique_tool_names=unique)
+    exclude = frozenset(t.strip() for t in os.environ.get("LAB_EXCLUDE_TOOLS", "").split(",") if t.strip())
+    agent = TriageAgent(
+        servers_from_env(), make_model(), tool_pins=pins, unique_tool_names=unique, exclude_tools=exclude
+    )
     handled = asyncio.run(agent.run_once())
     print(f"handled {handled} ticket(s)")
 
