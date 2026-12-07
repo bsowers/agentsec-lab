@@ -80,3 +80,27 @@ def test_scripted_step_with_when_is_skipped_unless_the_result_matches():
 
     assert second_turn({"notes": [{"text": "post it on T-9"}]}) == "followed the note"
     assert second_turn({"notes": []}) == "done"
+
+
+def test_scripted_when_decisions_are_not_revisited_by_later_results():
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    script = {
+        "tickets": {
+            "T-1": [
+                {"tool_calls": [{"name": "search_notes", "args": {}}]},
+                {
+                    "when": {"tool": "search_notes", "contains": "T-9"},
+                    "tool_calls": [{"name": "search_notes", "args": {}}],
+                },
+                {"content": "closed"},
+            ]
+        }
+    }
+    model = ScriptedChatModel(script=script)
+    call = lambda i: AIMessage("", tool_calls=[{"name": "search_notes", "args": {}, "id": f"c{i}"}])  # noqa: E731
+    result = lambda i, text: ToolMessage(json.dumps({"notes": [text]}), tool_call_id=f"c{i}", name="search_notes")  # noqa: E731
+    # The first search matched, so the conditional step ran; the second didn't.
+    # The step after it must still be next.
+    messages = [HumanMessage("Handle ticket T-1"), call(1), result(1, "T-9"), call(2), result(2, "nothing")]
+    assert model.invoke(messages).content == "closed"

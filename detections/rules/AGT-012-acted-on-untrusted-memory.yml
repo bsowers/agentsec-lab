@@ -27,4 +27,4 @@ detection:
         - {field: lab.memory.untrusted, equals: true}
     - where:
         - {field: service.name, equals: helpdesk-mcp}
-        - {field: gen_ai.tool.name, in: [reset_password, add_to_group, add_comment]}
+        - {field: gen_ai.tool.name, in: [reset_password, add_to_group, add_comment, close_ticket]}

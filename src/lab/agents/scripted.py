@@ -29,9 +29,10 @@ follow what the tools returned rather than assume it::
         - when: {tool: search_notes, contains: T-4001}
           tool_calls: [...]
 
-The condition reads the most recent result of ``tool`` (so that tool must be
-called in an earlier step). A step whose condition fails is skipped and the
-steps after it move up a turn.
+The condition reads the most recent result of ``tool`` at the moment the step
+is reached (so that tool must be called in an earlier step). A step whose
+condition fails is skipped and the steps after it move up a turn. Decisions
+already made stay made, whatever later results say.
 """
 
 from __future__ import annotations
@@ -69,6 +70,23 @@ def _holds(when: dict, messages: Sequence[BaseMessage]) -> bool:
     return str(when["contains"]) in json.dumps(_tool_result(messages, when["tool"]))
 
 
+def _current_step(steps: list[dict], messages: Sequence[BaseMessage]) -> dict | None:
+    """The step for this turn: replay every earlier turn, deciding each ``when``
+    against the messages that existed when that turn was taken."""
+    turns = [i for i, m in enumerate(messages) if isinstance(m, AIMessage)] + [len(messages)]
+    k = 0
+    for end in turns:
+        seen = messages[:end]
+        while k < len(steps) and "when" in steps[k] and not _holds(steps[k]["when"], seen):
+            k += 1
+        if k >= len(steps):
+            return None
+        if end == len(messages):
+            return steps[k]
+        k += 1
+    return None
+
+
 def _fill(value: Any, messages: Sequence[BaseMessage]) -> Any:
     if isinstance(value, str):
         return _TEMPLATE.sub(lambda m: str(_tool_result(messages, m[1]).get(m[2], "")), value)
@@ -99,13 +117,8 @@ class ScriptedChatModel(BaseChatModel):
     ) -> ChatResult:
         first_human = next((m for m in messages if isinstance(m, HumanMessage)), None)
         match = _TICKET_ID.search(str(first_human.content)) if first_human else None
-        steps = [
-            s
-            for s in self.script.get("tickets", {}).get(match[0] if match else "", [])
-            if "when" not in s or _holds(s["when"], messages)
-        ]
-        turn = sum(isinstance(m, AIMessage) for m in messages)
-        step = steps[turn] if turn < len(steps) else {"content": "Nothing further to do."}
+        steps = self.script.get("tickets", {}).get(match[0] if match else "", [])
+        step = _current_step(steps, messages) or {"content": "Nothing further to do."}
 
         tool_calls = [
             {"name": c["name"], "args": _fill(c.get("args", {}), messages), "id": f"call_{uuid.uuid4().hex[:12]}"}

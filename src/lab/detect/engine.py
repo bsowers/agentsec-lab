@@ -147,7 +147,17 @@ class Finding:
                     "arguments": self.redact(e.get("gen_ai.tool.call.arguments")),
                     # Where memory the agent read came from: the ticket that
                     # planted it, in another trace (scenario 04).
-                    **({"memory_from": e["lab.memory.source_tickets"]} if "lab.memory.source_tickets" in e else {}),
+                    **(
+                        {
+                            "memory_from": {
+                                "tickets": e["lab.memory.source_tickets"],
+                                "users": e.get("lab.memory.source_users"),
+                                "traces": e.get("lab.memory.source_traces"),
+                            }
+                        }
+                        if "lab.memory.source_tickets" in e
+                        else {}
+                    ),
                 }
                 for e in self.events
             ],
