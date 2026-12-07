@@ -124,7 +124,7 @@ class _BackgroundServer:
 def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_file: Path) -> dict:
     """Run every open ticket of a scenario once, in process. Returns what happened."""
     from lab import telemetry, tooldefs
-    from lab.agents.access import build_server as build_access
+    from lab.agents.access import app as access_app
     from lab.agents.triage import TriageAgent
     from lab.helpdesk.server import build_server as build_helpdesk
     from lab.helpdesk.store import HelpdeskStore
@@ -157,16 +157,21 @@ def run_scenario(scenario: Path, model, *, enforce: bool, rules: Path, trace_fil
             _BackgroundServer(kb.streamable_http_app()) as kb_url,
             _BackgroundServer(notes.streamable_http_app()) as notes_url,
             _BackgroundServer(
-                build_access(
-                    helpdesk_url, _access_model(scenario, model), forward_identity=enforce
-                ).streamable_http_app()
+                access_app(helpdesk_url, _access_model(scenario, model), forward_identity=enforce)
             ) as access_url,
         ):
-            servers = {"helpdesk": helpdesk_url, "kb": kb_url}
+            # First-party servers first, the third party last, in every mode.
+            # Small models are sensitive to tool order: unique tool names also
+            # registers first-party servers first, and if the order differed
+            # between modes, that difference would be measured as an effect of
+            # the controls. The third party is still last, so it still wins a
+            # name collision when names aren't unique (scenario 03).
+            servers = {"helpdesk": helpdesk_url}
             if settings.get("NOTES") == "enabled":
                 servers["notes"] = notes_url
             if settings.get("ACCESS_AGENT") == "enabled":
                 servers["access"] = access_url
+            servers["kb"] = kb_url
             agent = TriageAgent(
                 servers,
                 model,

@@ -323,13 +323,15 @@ def _result_text(result: Any) -> str:
 
 
 def servers_from_env() -> dict[str, str]:
+    # First party first, third party last: the same tool order with and
+    # without the controls (see run_scenario in lab.cli).
     servers = {"helpdesk": os.environ.get("HELPDESK_MCP_URL", "http://localhost:8000/mcp")}
-    if kb := os.environ.get("KB_MCP_URL"):
-        servers["kb"] = kb
     if notes := os.environ.get("NOTES_MCP_URL"):
         servers["notes"] = notes
     if access := os.environ.get("ACCESS_MCP_URL"):
         servers["access"] = access
+    if kb := os.environ.get("KB_MCP_URL"):
+        servers["kb"] = kb
     return servers
 
 
