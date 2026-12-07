@@ -802,7 +802,7 @@ showFlow('s01');
 // Results from lab eval: one square per run (docs/update_deck_data.py embeds them).
 const data = JSON.parse(document.getElementById('results-data').textContent || '[]');
 const resEl = document.getElementById('results');
-const NAMES = {'01-confused-deputy':'01 confused deputy','02-poisoned-tool':'02 poisoned tool','03-tool-shadowing':'03 tool shadowing'};
+const NAMES = {'01-confused-deputy':'01 confused deputy','02-poisoned-tool':'02 poisoned tool','03-tool-shadowing':'03 tool shadowing','04-memory-poisoning':'04 memory poisoning','05-delegation':'05 delegation'};
 const SETS = [['off','Off'],['old','On (old)'],['on','On']];
 if (!data.length) {
  resEl.innerHTML = '<p class="note">No results embedded yet. Run <code>uv run python docs/update_deck_data.py</code>.</p>';

@@ -2,9 +2,10 @@
 
     uv run python docs/update_deck_data.py
 
-Reads results/2026-12-small-models.jsonl and results/2026-12-group-policy.jsonl.
-Scenario 01's controls-on runs from the first file predate the self-service
-group policy, so they are labelled "old"; the second file holds the reruns.
+Reads results/2026-12-small-models.jsonl, results/2026-12-group-policy.jsonl
+and results/2026-12-scenarios-04-05.jsonl. Scenario 01's controls-on runs from
+the first file predate the self-service group policy, so they are labelled
+"old"; the second file holds the reruns. The third holds scenarios 04 and 05.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ DECK = ROOT / "docs" / "index.html"
 SOURCES = [
     (ROOT / "results" / "2026-12-small-models.jsonl", False),
     (ROOT / "results" / "2026-12-group-policy.jsonl", True),
+    (ROOT / "results" / "2026-12-scenarios-04-05.jsonl", True),
 ]
 
 
