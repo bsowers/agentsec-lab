@@ -6,6 +6,9 @@ name: agentsec-lab
 
 x-otel: &otel
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  # Send batched spans every half second, not the default five, so the tool
+  # servers' spans reach the trace file before `make detect` reads it.
+  OTEL_BSP_SCHEDULE_DELAY: "500"
 
 services:
   otel-collector:
