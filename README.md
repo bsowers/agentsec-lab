@@ -16,7 +16,10 @@ works.
 
 A visual walkthrough of the lab and its results is in
 [`docs/index.html`](docs/index.html): open it in a browser. It replays each
-attack step by step, with the controls off or on. After new eval runs,
+attack step by step, with the controls off or on, shows where each attack
+enters the agent loop and which control stops it, steps a rule through a
+trace, and ends with a map of what covers each stage of each attack and
+where the gaps are. After new eval runs,
 `uv run python docs/update_deck_data.py` refreshes its results.
 
 ## Quick start
