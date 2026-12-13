@@ -26,7 +26,7 @@ services:
         condition: service_healthy
 
   phoenix:
-    image: arizephoenix/phoenix:version-22.1.0
+    image: arizephoenix/phoenix:version-22.3.0
     environment:
       # Phoenix turns auth on when it listens on a non-loopback address, which
       # inside a container it always does. The port below is bound to the
