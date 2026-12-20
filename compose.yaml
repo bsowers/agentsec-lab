@@ -12,7 +12,7 @@ x-otel: &otel
 
 services:
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.166.0
+    image: otel/opentelemetry-collector-contrib:0.167.0
     command: ["--config=/etc/otelcol/config.yaml"]
     # Run as the host user so the trace file in ./telemetry is readable there.
     user: "${LAB_UID:-1000}:${LAB_GID:-1000}"
