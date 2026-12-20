@@ -55,7 +55,7 @@ services:
     profiles: [gateway]
 
   ollama:
-    image: ollama/ollama:0.40.21
+    image: ollama/ollama:0.40.23
     volumes:
       - ollama:/root/.ollama
     profiles: [ollama]
